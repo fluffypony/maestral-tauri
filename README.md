@@ -1,0 +1,2 @@
+# maestral-tauri
+Maestral Frontend
