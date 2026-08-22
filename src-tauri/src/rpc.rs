@@ -1,0 +1,405 @@
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::env;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
+use thiserror::Error;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::time::timeout;
+
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
+const RESPONSE_TIMEOUT: Duration = Duration::from_secs(70);
+const MAX_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
+static NEXT_REQUEST_ID: AtomicU64 = AtomicU64::new(1);
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DaemonCallRequest {
+    pub config_name: String,
+    pub method: String,
+    #[serde(default)]
+    pub params: Option<Value>,
+}
+
+#[derive(Debug, Serialize)]
+struct JsonRpcRequest<'a> {
+    jsonrpc: &'static str,
+    id: u64,
+    method: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    params: Option<&'a Value>,
+}
+
+#[derive(Debug, Deserialize)]
+struct JsonRpcError {
+    code: i64,
+    message: String,
+    #[serde(default)]
+    data: Value,
+}
+
+#[derive(Debug, Error)]
+pub enum RpcClientError {
+    #[error("The configuration name is not valid")]
+    InvalidConfigName,
+    #[error("The daemon method is not available to the app: {0}")]
+    MethodNotAllowed(String),
+    #[error("The parameters are not valid for {0}")]
+    InvalidParams(String),
+    #[error("The daemon endpoint is not available: {0}")]
+    Endpoint(String),
+    #[error("The daemon did not respond in time")]
+    Timeout,
+    #[error("The daemon connection failed: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("The daemon sent invalid JSON: {0}")]
+    InvalidJson(#[from] serde_json::Error),
+    #[error("The daemon response exceeded the 16 MB limit")]
+    ResponseTooLarge,
+    #[error("The daemon response did not match request {0}")]
+    InvalidResponse(u64),
+    #[error("The daemon rejected the request ({code}): {message}")]
+    Remote {
+        code: i64,
+        message: String,
+        data: Value,
+    },
+}
+
+impl RpcClientError {
+    pub fn is_connection_error(&self) -> bool {
+        matches!(
+            self,
+            Self::Endpoint(_) | Self::Timeout | Self::Io(_) | Self::InvalidJson(_)
+        )
+    }
+}
+
+pub fn validate_config_name(name: &str) -> Result<(), RpcClientError> {
+    if name.is_empty()
+        || name == "."
+        || name == ".."
+        || !name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
+    {
+        return Err(RpcClientError::InvalidConfigName);
+    }
+
+    Ok(())
+}
+
+fn validate_method(method: &str) -> Result<(), RpcClientError> {
+    const ALLOWED: &[&str] = &[
+        "rpc.handshake",
+        "rpc.set",
+        "get_app_snapshot",
+        "wait_for_sync_events",
+        "status_change_longpoll",
+        "get_auth_url",
+        "link",
+        "unlink",
+        "create_dropbox_directory",
+        "list_folder",
+        "start_sync",
+        "stop_sync",
+        "exclude_items",
+        "include_items",
+        "clear_fatal_errors",
+    ];
+
+    if ALLOWED.contains(&method) {
+        Ok(())
+    } else {
+        Err(RpcClientError::MethodNotAllowed(method.to_owned()))
+    }
+}
+
+fn validate_params(method: &str, params: Option<&Value>) -> Result<(), RpcClientError> {
+    if method != "rpc.set" {
+        return Ok(());
+    }
+
+    let values = params
+        .and_then(Value::as_object)
+        .ok_or_else(|| RpcClientError::InvalidParams(method.to_owned()))?;
+    let name = values
+        .get("name")
+        .and_then(Value::as_str)
+        .ok_or_else(|| RpcClientError::InvalidParams(method.to_owned()))?;
+    let number = values
+        .get("value")
+        .and_then(Value::as_f64)
+        .filter(|value| value.is_finite() && *value >= 0.0)
+        .ok_or_else(|| RpcClientError::InvalidParams(method.to_owned()))?;
+
+    let valid = match name {
+        "notification_level" => [15.0, 30.0, 40.0, 100.0].contains(&number),
+        "notification_snooze" => number <= 10_080.0,
+        "bandwidth_limit_down" | "bandwidth_limit_up" => true,
+        _ => false,
+    };
+    if valid {
+        Ok(())
+    } else {
+        Err(RpcClientError::InvalidParams(method.to_owned()))
+    }
+}
+
+pub async fn call(
+    config_name: &str,
+    method: &str,
+    params: Option<Value>,
+) -> Result<Value, RpcClientError> {
+    validate_config_name(config_name)?;
+    validate_method(method)?;
+    validate_params(method, params.as_ref())?;
+
+    let id = NEXT_REQUEST_ID.fetch_add(1, Ordering::Relaxed);
+    let request = JsonRpcRequest {
+        jsonrpc: "2.0",
+        id,
+        method,
+        params: params.as_ref(),
+    };
+
+    let mut encoded = serde_json::to_vec(&request)?;
+    encoded.push(b'\n');
+
+    #[cfg(unix)]
+    let response = {
+        use tokio::net::UnixStream;
+
+        let socket_path = unix_socket_path(config_name)?;
+        let stream = timeout(CONNECT_TIMEOUT, UnixStream::connect(socket_path))
+            .await
+            .map_err(|_| RpcClientError::Timeout)??;
+        exchange(stream, &encoded).await?
+    };
+
+    #[cfg(windows)]
+    let response = {
+        use tokio::net::TcpStream;
+
+        let endpoint = windows_endpoint(config_name).await?;
+        let stream = timeout(CONNECT_TIMEOUT, TcpStream::connect(endpoint))
+            .await
+            .map_err(|_| RpcClientError::Timeout)??;
+        exchange(stream, &encoded).await?
+    };
+
+    parse_response(id, &response)
+}
+
+#[tauri::command]
+pub async fn daemon_call(request: DaemonCallRequest) -> Result<Value, String> {
+    call(&request.config_name, &request.method, request.params)
+        .await
+        .map_err(|error| error.to_string())
+}
+
+async fn exchange<S>(mut stream: S, request: &[u8]) -> Result<Vec<u8>, RpcClientError>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    timeout(CONNECT_TIMEOUT, stream.write_all(request))
+        .await
+        .map_err(|_| RpcClientError::Timeout)??;
+    timeout(CONNECT_TIMEOUT, stream.flush())
+        .await
+        .map_err(|_| RpcClientError::Timeout)??;
+
+    let response = timeout(RESPONSE_TIMEOUT, read_json_line(&mut stream))
+        .await
+        .map_err(|_| RpcClientError::Timeout)??;
+    Ok(response)
+}
+
+async fn read_json_line<S>(stream: &mut S) -> Result<Vec<u8>, RpcClientError>
+where
+    S: AsyncRead + Unpin,
+{
+    let mut response = Vec::with_capacity(4096);
+    let mut chunk = [0_u8; 8192];
+
+    loop {
+        let read = stream.read(&mut chunk).await?;
+        if read == 0 {
+            break;
+        }
+
+        let bytes = &chunk[..read];
+        if let Some(newline) = bytes.iter().position(|byte| *byte == b'\n') {
+            response.extend_from_slice(&bytes[..newline]);
+            break;
+        }
+
+        response.extend_from_slice(bytes);
+        if response.len() > MAX_RESPONSE_BYTES {
+            return Err(RpcClientError::ResponseTooLarge);
+        }
+    }
+
+    if response.len() > MAX_RESPONSE_BYTES {
+        return Err(RpcClientError::ResponseTooLarge);
+    }
+
+    Ok(response)
+}
+
+fn parse_response(id: u64, bytes: &[u8]) -> Result<Value, RpcClientError> {
+    let response: Value = serde_json::from_slice(bytes)?;
+    let response = response
+        .as_object()
+        .ok_or(RpcClientError::InvalidResponse(id))?;
+    let response_id = response.get("id").and_then(Value::as_u64);
+
+    if response.get("jsonrpc").and_then(Value::as_str) != Some("2.0") || response_id != Some(id) {
+        return Err(RpcClientError::InvalidResponse(id));
+    }
+
+    if let Some(error) = response.get("error").filter(|value| !value.is_null()) {
+        let error: JsonRpcError = serde_json::from_value(error.clone())?;
+        return Err(RpcClientError::Remote {
+            code: error.code,
+            message: error.message,
+            data: error.data,
+        });
+    }
+
+    response
+        .get("result")
+        .cloned()
+        .ok_or(RpcClientError::InvalidResponse(id))
+}
+
+#[cfg(unix)]
+fn unix_socket_path(config_name: &str) -> Result<std::path::PathBuf, RpcClientError> {
+    use std::path::PathBuf;
+
+    #[cfg(target_os = "macos")]
+    let base = {
+        let home = env::var_os("HOME")
+            .ok_or_else(|| RpcClientError::Endpoint("HOME is not set".to_owned()))?;
+        PathBuf::from(home).join("Library/Application Support")
+    };
+
+    #[cfg(target_os = "linux")]
+    let base = if let Some(runtime) = env::var_os("XDG_RUNTIME_DIR") {
+        PathBuf::from(runtime)
+    } else if let Some(cache) = env::var_os("XDG_CACHE_HOME") {
+        PathBuf::from(cache)
+    } else {
+        let home = env::var_os("HOME")
+            .ok_or_else(|| RpcClientError::Endpoint("HOME is not set".to_owned()))?;
+        PathBuf::from(home).join(".cache")
+    };
+
+    Ok(base.join("maestral").join(format!("{config_name}.sock")))
+}
+
+#[cfg(windows)]
+#[derive(Deserialize)]
+struct WindowsEndpoint {
+    host: String,
+    port: u16,
+}
+
+#[cfg(windows)]
+async fn windows_endpoint(config_name: &str) -> Result<std::net::SocketAddr, RpcClientError> {
+    use std::net::{IpAddr, SocketAddr};
+    use std::path::PathBuf;
+
+    let local_app_data = env::var_os("LOCALAPPDATA")
+        .ok_or_else(|| RpcClientError::Endpoint("LOCALAPPDATA is not set".to_owned()))?;
+    let path = PathBuf::from(local_app_data)
+        .join("maestral")
+        .join(format!("{config_name}.endpoint"));
+    let bytes = tokio::fs::read(path).await?;
+    let endpoint: WindowsEndpoint = serde_json::from_slice(&bytes)?;
+    let host: IpAddr = endpoint
+        .host
+        .parse()
+        .map_err(|_| RpcClientError::Endpoint("The endpoint host is invalid".to_owned()))?;
+
+    if !host.is_loopback() {
+        return Err(RpcClientError::Endpoint(
+            "The daemon endpoint is not on the loopback interface".to_owned(),
+        ));
+    }
+
+    Ok(SocketAddr::new(host, endpoint.port))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validates_config_names() {
+        for name in ["maestral", "work-2", "name.test", "A_B"] {
+            assert!(validate_config_name(name).is_ok());
+        }
+
+        for name in ["", ".", "..", "with space", "../escape", "name/"] {
+            assert!(validate_config_name(name).is_err());
+        }
+    }
+
+    #[test]
+    fn limits_property_writes() {
+        assert!(
+            validate_params(
+                "rpc.set",
+                Some(&serde_json::json!({ "name": "notification_level", "value": 30 })),
+            )
+            .is_ok()
+        );
+        assert!(
+            validate_params(
+                "rpc.set",
+                Some(&serde_json::json!({ "name": "dropbox_path", "value": "/tmp" })),
+            )
+            .is_err()
+        );
+        assert!(
+            validate_params(
+                "rpc.set",
+                Some(&serde_json::json!({ "name": "bandwidth_limit_up", "value": -1 })),
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn parses_a_matching_response() {
+        let response = br#"{"jsonrpc":"2.0","id":7,"result":{"status":"Idle"}}"#;
+        assert_eq!(parse_response(7, response).unwrap()["status"], "Idle");
+    }
+
+    #[test]
+    fn accepts_a_null_result() {
+        let response = br#"{"jsonrpc":"2.0","id":7,"result":null}"#;
+        assert_eq!(parse_response(7, response).unwrap(), Value::Null);
+    }
+
+    #[test]
+    fn omits_params_for_parameterless_methods() {
+        let request = JsonRpcRequest {
+            jsonrpc: "2.0",
+            id: 7,
+            method: "rpc.handshake",
+            params: None,
+        };
+        let value = serde_json::to_value(request).unwrap();
+        assert!(value.get("params").is_none());
+    }
+
+    #[test]
+    fn returns_remote_errors() {
+        let response =
+            br#"{"jsonrpc":"2.0","id":7,"error":{"code":-32602,"message":"Bad params"}}"#;
+        let error = parse_response(7, response).unwrap_err();
+        assert!(matches!(error, RpcClientError::Remote { code: -32602, .. }));
+    }
+}

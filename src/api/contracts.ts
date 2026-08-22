@@ -1,0 +1,285 @@
+export const RPC_PROTOCOL_VERSION = 1 as const;
+
+export type ConnectionState = "connecting" | "connected" | "disconnected";
+export type SetupPhase = "link" | "folder" | "selective_sync" | "complete";
+export type SyncDirection = "up" | "down";
+
+export interface Handshake {
+  protocol_version: typeof RPC_PROTOCOL_VERSION;
+  daemon_version: string;
+  methods: string[];
+  properties: {
+    read: string[];
+    write: string[];
+  };
+}
+
+export interface AccountSummary {
+  display_name: string;
+  email: string;
+}
+
+export interface SpaceUsage {
+  used: number;
+  allocated: number;
+}
+
+export interface SyncEvent {
+  id: number | null;
+  dbx_path: string;
+  local_path: string;
+  direction: SyncDirection;
+  item_type: string;
+  change_type: string;
+  status: string;
+  size: number;
+  completed: number;
+  sync_time: number;
+  change_time: number | null;
+}
+
+export interface SyncIssue {
+  title: string;
+  message: string;
+  dbx_path: string | null;
+  local_path: string | null;
+  fatal: boolean;
+}
+
+export interface AppSnapshot {
+  config_name: string;
+  version: string;
+  status: string;
+  pending_link: boolean;
+  pending_dropbox_folder: boolean;
+  pending_first_download: boolean;
+  paused: boolean;
+  running: boolean;
+  connected: boolean;
+  account: AccountSummary | null;
+  space_usage: SpaceUsage | null;
+  dropbox_path: string;
+  excluded_items: string[];
+  notification_snooze: number;
+  notification_level: number;
+  bandwidth_limit_down: number;
+  bandwidth_limit_up: number;
+  activity: SyncEvent[];
+  sync_errors: SyncIssue[];
+  fatal_errors: SyncIssue[];
+  setup_phase: SetupPhase;
+}
+
+export interface SyncEventPage {
+  cursor: number;
+  events: SyncEvent[];
+}
+
+export interface RemoteFolder {
+  id: string;
+  name: string;
+  path_display: string;
+  path_lower: string;
+}
+
+export interface TrayUpdate {
+  status: string;
+  account: string | null;
+  usage: string | null;
+  recentChanges: string[];
+  paused: boolean;
+  daemonAvailable: boolean;
+  canOpenFolder: boolean;
+  notificationsSnoozed: boolean;
+}
+
+type JsonObject = Record<string, unknown>;
+
+function object(value: unknown, label: string): JsonObject {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError(`${label} must be an object`);
+  }
+  return value as JsonObject;
+}
+
+function unwrapTaggedValue(value: unknown, label: string): unknown {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return value;
+
+  const raw = value as JsonObject;
+  const tag = typeof raw.__maestral_type__ === "string"
+    ? raw.__maestral_type__.toLowerCase().split(".").pop()
+    : null;
+
+  if (!tag) return raw;
+  if (tag === "set" || tag === "frozenset" || tag === "tuple") {
+    if (!Array.isArray(raw.items)) throw new TypeError(`${label} items must be an array`);
+    return raw.items;
+  }
+  if (raw.fields != null) return object(raw.fields, `${label} fields`);
+  return raw;
+}
+
+function taggedObject(value: unknown, label: string): JsonObject {
+  return object(unwrapTaggedValue(value, label), label);
+}
+
+function string(value: unknown, fallback = ""): string {
+  return typeof value === "string" ? value : fallback;
+}
+
+function number(value: unknown, fallback = 0): number {
+  return typeof value === "number" && Number.isFinite(value) ? value : fallback;
+}
+
+function boolean(value: unknown, fallback = false): boolean {
+  return typeof value === "boolean" ? value : fallback;
+}
+
+function enumValue(value: unknown, fallback: string): string {
+  if (typeof value === "string") return value.toLowerCase();
+  if (typeof value === "object" && value !== null && !Array.isArray(value)) {
+    const item = value as JsonObject;
+    return string(item.value, fallback).toLowerCase();
+  }
+  return fallback;
+}
+
+function array(value: unknown): unknown[] {
+  const unwrapped = unwrapTaggedValue(value, "Collection");
+  return Array.isArray(unwrapped) ? unwrapped : [];
+}
+
+export function parseHandshake(value: unknown): Handshake {
+  const raw = object(value, "Handshake");
+  const protocolVersion = number(raw.protocol_version, -1);
+  if (protocolVersion !== RPC_PROTOCOL_VERSION) {
+    throw new TypeError(
+      `This app needs daemon protocol ${RPC_PROTOCOL_VERSION}, but the daemon reported ${protocolVersion}`,
+    );
+  }
+
+  const properties = object(raw.properties ?? {}, "Handshake properties");
+  return {
+    protocol_version: RPC_PROTOCOL_VERSION,
+    daemon_version: string(raw.daemon_version),
+    methods: array(raw.methods).filter((item): item is string => typeof item === "string"),
+    properties: {
+      read: array(properties.read).filter((item): item is string => typeof item === "string"),
+      write: array(properties.write).filter((item): item is string => typeof item === "string"),
+    },
+  };
+}
+
+export function parseSyncEvent(value: unknown): SyncEvent {
+  const raw = taggedObject(value, "Sync event");
+  const direction = enumValue(raw.direction, "down");
+  return {
+    id: typeof raw.id === "number" ? raw.id : null,
+    dbx_path: string(raw.dbx_path, "/"),
+    local_path: string(raw.local_path),
+    direction: direction === "up" ? "up" : "down",
+    item_type: enumValue(raw.item_type, "file"),
+    change_type: enumValue(raw.change_type, "modified"),
+    status: enumValue(raw.status, "done"),
+    size: number(raw.size),
+    completed: number(raw.completed),
+    sync_time: number(raw.sync_time),
+    change_time: typeof raw.change_time === "number" ? raw.change_time : null,
+  };
+}
+
+function parseIssue(value: unknown, fatal: boolean): SyncIssue {
+  const raw = taggedObject(value, "Sync issue");
+  return {
+    title: string(raw.title, fatal ? "Maestral stopped" : "Could not sync an item"),
+    message: string(raw.message),
+    dbx_path: typeof raw.dbx_path === "string" ? raw.dbx_path : null,
+    local_path: typeof raw.local_path === "string" ? raw.local_path : null,
+    fatal,
+  };
+}
+
+export function parseSnapshot(value: unknown): AppSnapshot {
+  const raw = object(value, "App snapshot");
+  const accountRaw = raw.account == null ? null : taggedObject(raw.account, "Account");
+  const usageRaw = raw.space_usage == null ? null : taggedObject(raw.space_usage, "Space usage");
+  const pendingLink = boolean(raw.pending_link);
+  const pendingFolder = boolean(raw.pending_dropbox_folder);
+  const pendingDownload = boolean(raw.pending_first_download);
+  const setupPhase: SetupPhase = pendingLink
+    ? "link"
+    : pendingFolder
+      ? "folder"
+      : pendingDownload
+        ? "selective_sync"
+        : "complete";
+
+  return {
+    config_name: string(raw.config_name, "maestral"),
+    version: string(raw.version),
+    status: string(raw.status, "Disconnected"),
+    pending_link: pendingLink,
+    pending_dropbox_folder: pendingFolder,
+    pending_first_download: pendingDownload,
+    paused: boolean(raw.paused),
+    running: boolean(raw.running),
+    connected: boolean(raw.connected),
+    account: accountRaw
+      ? {
+          display_name: string(accountRaw.display_name),
+          email: string(accountRaw.email),
+        }
+      : null,
+    space_usage: usageRaw
+      ? {
+          used: number(usageRaw.used),
+          allocated: number(usageRaw.allocated),
+        }
+      : null,
+    dropbox_path: string(raw.dropbox_path),
+    excluded_items: array(raw.excluded_items).filter(
+      (item): item is string => typeof item === "string",
+    ),
+    notification_snooze: number(raw.notification_snooze),
+    notification_level: number(raw.notification_level, 15),
+    bandwidth_limit_down: number(raw.bandwidth_limit_down),
+    bandwidth_limit_up: number(raw.bandwidth_limit_up),
+    activity: array(raw.activity).map(parseSyncEvent),
+    sync_errors: array(raw.sync_errors).map((item) => parseIssue(item, false)),
+    fatal_errors: array(raw.fatal_errors).map((item) => parseIssue(item, true)),
+    setup_phase: setupPhase,
+  };
+}
+
+export function parseSyncEventPage(value: unknown): SyncEventPage {
+  const raw = object(value, "Sync event page");
+  const cursor = number(raw.cursor, -1);
+  if (!Number.isSafeInteger(cursor) || cursor < 0) {
+    throw new TypeError("The sync event cursor is not valid");
+  }
+  return {
+    cursor,
+    events: array(raw.events).map(parseSyncEvent),
+  };
+}
+
+export function parseRemoteFolders(value: unknown): RemoteFolder[] {
+  return array(value)
+    .map((entry) => {
+      const tagged = object(entry, "Folder metadata");
+      return { tagged, fields: taggedObject(tagged, "Folder metadata") };
+    })
+    .filter((entry) => {
+      const type = enumValue(
+        entry.fields[".tag"] ?? entry.fields.tag ?? entry.tagged.class ?? entry.tagged.__maestral_type__,
+        "",
+      );
+      return type === "folder" || type.endsWith("foldermetadata");
+    })
+    .map(({ fields }) => ({
+      id: string(fields.id, string(fields.path_lower)),
+      name: string(fields.name),
+      path_display: string(fields.path_display),
+      path_lower: string(fields.path_lower).toLowerCase(),
+    }));
+}

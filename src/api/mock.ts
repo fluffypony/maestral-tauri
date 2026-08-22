@@ -1,0 +1,208 @@
+import type {
+  AppSnapshot,
+  Handshake,
+  RemoteFolder,
+  SyncEventPage,
+  TrayUpdate,
+} from "./contracts";
+import type { DaemonApi, WritableProperty } from "./daemon";
+
+const now = Date.now() / 1000;
+type MockSetupPhase = "link" | "folder" | "selective_sync" | "complete";
+
+export class MockDaemonApi implements DaemonApi {
+  public readonly configName = "maestral";
+  private cursor = 4;
+  private data: AppSnapshot = {
+    config_name: "maestral",
+    version: "2.0.0-dev",
+    status: "Up to date",
+    pending_link: false,
+    pending_dropbox_folder: false,
+    pending_first_download: false,
+    paused: false,
+    running: true,
+    connected: true,
+    account: { display_name: "Avery Morgan", email: "avery@example.com" },
+    space_usage: { used: 8_420_000_000, allocated: 20_000_000_000 },
+    dropbox_path: "/Users/avery/Dropbox (Maestral)",
+    excluded_items: ["/photos/raw", "/archive"],
+    notification_snooze: 0,
+    notification_level: 15,
+    bandwidth_limit_down: 0,
+    bandwidth_limit_up: 5_000_000,
+    activity: [
+      {
+        id: 4,
+        dbx_path: "/Projects/Website/brief.pdf",
+        local_path: "/Users/avery/Dropbox (Maestral)/Projects/Website/brief.pdf",
+        direction: "down",
+        item_type: "file",
+        change_type: "modified",
+        status: "done",
+        size: 2_800_000,
+        completed: 2_800_000,
+        sync_time: now - 74,
+        change_time: now - 90,
+      },
+      {
+        id: 3,
+        dbx_path: "/Notes/meeting.txt",
+        local_path: "/Users/avery/Dropbox (Maestral)/Notes/meeting.txt",
+        direction: "up",
+        item_type: "file",
+        change_type: "modified",
+        status: "done",
+        size: 18_300,
+        completed: 18_300,
+        sync_time: now - 620,
+        change_time: now - 640,
+      },
+      {
+        id: 2,
+        dbx_path: "/Photos/Trip cover.jpg",
+        local_path: "/Users/avery/Dropbox (Maestral)/Photos/Trip cover.jpg",
+        direction: "down",
+        item_type: "file",
+        change_type: "added",
+        status: "done",
+        size: 4_900_000,
+        completed: 4_900_000,
+        sync_time: now - 7_400,
+        change_time: now - 7_500,
+      },
+    ],
+    sync_errors: [],
+    fatal_errors: [],
+    setup_phase: "complete",
+  };
+
+  public constructor(setupPhase: MockSetupPhase = "complete", syncing = false) {
+    this.data.setup_phase = setupPhase;
+    this.data.pending_link = setupPhase === "link";
+    this.data.pending_dropbox_folder = setupPhase === "folder";
+    this.data.pending_first_download = setupPhase === "selective_sync";
+    if (setupPhase === "link") this.data.account = null;
+    if (syncing && setupPhase === "complete") {
+      this.data.status = "Syncing";
+      this.data.activity.unshift({
+        id: 5,
+        dbx_path: "/Projects/demo-video.mp4",
+        local_path: "/Users/avery/Dropbox (Maestral)/Projects/demo-video.mp4",
+        direction: "down",
+        item_type: "file",
+        change_type: "added",
+        status: "syncing",
+        size: 12_800_000,
+        completed: 800_000,
+        sync_time: 0,
+        change_time: now,
+      });
+    }
+  }
+
+  public async ensureRunning(): Promise<void> {}
+
+  public async handshake(): Promise<Handshake> {
+    return {
+      protocol_version: 1,
+      daemon_version: "2.0.0-dev",
+      methods: ["get_app_snapshot", "wait_for_sync_events", "status_change_longpoll"],
+      properties: { read: [], write: ["notification_level", "notification_snooze"] },
+    };
+  }
+
+  public async snapshot(): Promise<AppSnapshot> {
+    return structuredClone(this.data);
+  }
+
+  public async waitForStatus(): Promise<boolean> {
+    await sleep(30_000);
+    return false;
+  }
+
+  public async waitForEvents(): Promise<SyncEventPage> {
+    await sleep(30_000);
+    return { cursor: this.cursor, events: [] };
+  }
+
+  public async getAuthUrl(): Promise<string> {
+    return "https://www.dropbox.com/oauth2/authorize";
+  }
+
+  public async link(): Promise<number> {
+    this.data.pending_link = false;
+    this.data.pending_dropbox_folder = true;
+    this.data.setup_phase = "folder";
+    return 0;
+  }
+
+  public async createDropboxDirectory(path: string): Promise<void> {
+    this.data.dropbox_path = path;
+    this.data.pending_dropbox_folder = false;
+    this.data.pending_first_download = true;
+    this.data.setup_phase = "selective_sync";
+  }
+
+  public async listFolders(path: string): Promise<RemoteFolder[]> {
+    const names =
+      path === "/"
+        ? ["Archive", "Notes", "Photos", "Projects", "Shared"]
+        : path.toLowerCase() === "/photos"
+          ? ["Edited", "Raw", "Trips"]
+          : ["Current", "Reference"];
+    return names.map((name, index) => ({
+      id: `${path}-${index}`,
+      name,
+      path_display: path === "/" ? `/${name}` : `${path}/${name}`,
+      path_lower: (path === "/" ? `/${name}` : `${path}/${name}`).toLowerCase(),
+    }));
+  }
+
+  public async exclude(path: string): Promise<void> {
+    this.data.excluded_items = [...new Set([...this.data.excluded_items, path.toLowerCase()])];
+  }
+
+  public async include(path: string): Promise<void> {
+    const target = path.toLowerCase();
+    this.data.excluded_items = this.data.excluded_items.filter(
+      (item) => item !== target && !item.startsWith(`${target}/`),
+    );
+  }
+
+  public async startSync(): Promise<void> {
+    this.data.paused = false;
+    this.data.running = true;
+    this.data.pending_first_download = false;
+    this.data.setup_phase = "complete";
+    this.data.status = "Up to date";
+  }
+
+  public async stopSync(): Promise<void> {
+    this.data.paused = true;
+    this.data.running = false;
+    this.data.status = "Paused";
+  }
+
+  public async unlink(): Promise<void> {
+    this.data.pending_link = true;
+    this.data.setup_phase = "link";
+    this.data.account = null;
+    this.data.running = false;
+  }
+
+  public async setProperty(name: WritableProperty, value: unknown): Promise<void> {
+    if (typeof value !== "number") return;
+    Object.assign(this.data, { [name]: value });
+  }
+
+  public async clearFatalErrors(): Promise<void> {
+    this.data.fatal_errors = [];
+  }
+
+  public async updateTray(_update: TrayUpdate): Promise<void> {}
+}
+
+function sleep(milliseconds: number): Promise<void> {
+  return new Promise((resolve) => window.setTimeout(resolve, milliseconds));
+}

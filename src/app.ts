@@ -1,0 +1,1624 @@
+import type {
+  AppSnapshot,
+  ConnectionState,
+  Handshake,
+  SyncEvent,
+  SyncIssue,
+} from "./api/contracts";
+import type { DaemonApi, WritableProperty } from "./api/daemon";
+import {
+  createFolderNode,
+  replaceNode,
+  selectionState,
+  type FolderTreeNode,
+} from "./features/selective-sync";
+import {
+  deriveActiveSync,
+  isCompletedSyncEvent,
+  latestCompletedSyncTime,
+} from "./features/activity";
+import { looksLikeOfficialDropboxFolder } from "./features/setup";
+import {
+  appVersion,
+  autostartEnabled,
+  checkAppUpdate,
+  chooseFolder,
+  installAppUpdate,
+  listenForTrayActions,
+  listenForDaemonExit,
+  notificationPermission,
+  notify,
+  openExternalUrl,
+  requestNotificationPermission,
+  revealPath,
+  setAutostart,
+  type UpdateInfo,
+} from "./platform";
+import { h, type Child } from "./ui/dom";
+import { icon, type IconName } from "./ui/icons";
+import { basename, formatBytes, formatRate, formatRelativeTime, usagePercent } from "./utils/format";
+
+type Screen = "activity" | "issues" | "selective" | "settings";
+type DialogMode = "unlink" | "relink" | null;
+type ToastTone = "info" | "success" | "error";
+
+interface Toast {
+  message: string;
+  tone: ToastTone;
+}
+
+interface UpdateState {
+  checking: boolean;
+  available: UpdateInfo | null;
+  progress: number | null;
+  message: string | null;
+}
+
+export class MaestralApp {
+  private readonly root: HTMLElement;
+  private readonly api: DaemonApi;
+  private connection: ConnectionState = "connecting";
+  private connectionError = "";
+  private snapshot: AppSnapshot | null = null;
+  private handshakeInfo: Handshake | null = null;
+  private screen: Screen = "activity";
+  private busyAction: string | null = null;
+  private toast: Toast | null = null;
+  private toastTimer: number | null = null;
+  private pollGeneration = 0;
+  private reconnectTimer: number | null = null;
+  private eventCursor: number | null = null;
+  private knownIssues: Set<string> | null = null;
+  private folders: FolderTreeNode[] = [];
+  private foldersLoading = false;
+  private folderError = "";
+  private authCode = "";
+  private authOpened = false;
+  private allowPlaintextKeyring = false;
+  private selectedLocalPath = "";
+  private localPathError = "";
+  private confirmedSeparateFolder = false;
+  private autostart = false;
+  private notificationsGranted = false;
+  private appVersion = "";
+  private dialogMode: DialogMode = null;
+  private dialogReturnFocus: Exclude<DialogMode, null> | null = null;
+  private update: UpdateState = {
+    checking: false,
+    available: null,
+    progress: null,
+    message: null,
+  };
+
+  public constructor(root: HTMLElement, api: DaemonApi) {
+    this.root = root;
+    this.api = api;
+  }
+
+  public async start(): Promise<void> {
+    this.render();
+    void this.loadPlatformState();
+    void listenForTrayActions((action) => void this.handleTrayAction(action));
+    void listenForDaemonExit((event) => {
+      if (event.config_name !== this.api.configName) return;
+      const code = event.code === null ? "without an exit code" : `with exit code ${event.code}`;
+      this.setDisconnected(new Error(`The Maestral daemon exited ${code}`), true, 250);
+    });
+    await this.connect();
+  }
+
+  private async loadPlatformState(): Promise<void> {
+    const [autostart, granted, version] = await Promise.all([
+      autostartEnabled().catch(() => false),
+      notificationPermission().catch(() => false),
+      appVersion().catch(() => ""),
+    ]);
+    this.autostart = autostart;
+    this.notificationsGranted = granted;
+    this.appVersion = version;
+    this.render();
+  }
+
+  private async connect(): Promise<void> {
+    if (this.reconnectTimer !== null) {
+      window.clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    this.connection = "connecting";
+    this.connectionError = "";
+    this.pollGeneration += 1;
+    const generation = this.pollGeneration;
+    this.render();
+
+    try {
+      await this.api.ensureRunning();
+      this.handshakeInfo = await this.retryHandshake(generation);
+      this.snapshot = await this.api.snapshot();
+      this.knownIssues = new Set(allIssues(this.snapshot).map(issueIdentity));
+      this.connection = "connected";
+      this.selectedLocalPath ||= this.snapshot.dropbox_path;
+      this.render();
+      void this.syncTray();
+      if (this.snapshot.setup_phase === "selective_sync") void this.loadRootFolders();
+      void this.pollStatus(generation);
+      void this.pollEvents(generation);
+    } catch (error) {
+      this.setDisconnected(error);
+    }
+  }
+
+  private async retryHandshake(generation: number): Promise<Handshake> {
+    let lastError: unknown;
+    for (let attempt = 0; attempt < 20 && generation === this.pollGeneration; attempt += 1) {
+      try {
+        return await this.api.handshake();
+      } catch (error) {
+        lastError = error;
+        await delay(Math.min(250 + attempt * 75, 1000));
+      }
+    }
+    throw lastError ?? new Error("The daemon did not start");
+  }
+
+  private async refreshSnapshot(): Promise<void> {
+    const snapshot = await this.api.snapshot();
+    this.sendIssueNotifications(snapshot);
+    this.snapshot = snapshot;
+    this.render();
+    void this.syncTray();
+  }
+
+  private async pollStatus(generation: number): Promise<void> {
+    try {
+      while (generation === this.pollGeneration && this.connection === "connected") {
+        await this.api.waitForStatus(30);
+        if (generation !== this.pollGeneration) return;
+        await this.refreshSnapshot();
+      }
+    } catch (error) {
+      if (generation === this.pollGeneration) this.setDisconnected(error, true);
+    }
+  }
+
+  private async pollEvents(generation: number): Promise<void> {
+    try {
+      while (generation === this.pollGeneration && this.connection === "connected") {
+        const page = await this.api.waitForEvents(this.eventCursor, 30);
+        if (generation !== this.pollGeneration) return;
+        this.eventCursor = page.cursor;
+        if (page.events.length > 0) {
+          this.addEvents(page.events);
+          this.sendEventNotifications(page.events);
+        }
+      }
+    } catch (error) {
+      if (generation === this.pollGeneration) this.setDisconnected(error, true);
+    }
+  }
+
+  private addEvents(events: SyncEvent[]): void {
+    if (!this.snapshot) return;
+    const known = new Set(this.snapshot.activity.map((event) => eventIdentity(event)));
+    const additions = events.filter((event) => !known.has(eventIdentity(event)));
+    this.snapshot = {
+      ...this.snapshot,
+      activity: [...additions, ...this.snapshot.activity].slice(0, 100),
+    };
+    this.render();
+    void this.syncTray();
+  }
+
+  private sendEventNotifications(events: SyncEvent[]): void {
+    if (!this.snapshot || !this.notificationsGranted) return;
+    if (this.snapshot.notification_level > 15 || this.snapshot.notification_snooze > 0) return;
+
+    const downloads = events.filter(
+      (event) => event.direction === "down" && isCompletedSyncEvent(event),
+    );
+    for (const event of downloads.slice(0, 4)) {
+      const name = basename(event.dbx_path);
+      const verb = event.change_type === "removed" ? "Removed" : "Downloaded";
+      notify(`${verb} ${name}`, event.dbx_path);
+    }
+    if (downloads.length > 4) {
+      notify("More Dropbox changes", `${downloads.length - 4} more downloads completed.`);
+    }
+  }
+
+  private sendIssueNotifications(snapshot: AppSnapshot): void {
+    const issues = allIssues(snapshot);
+    const next = new Set(issues.map(issueIdentity));
+    if (this.knownIssues && this.notificationsGranted) {
+      for (const issue of issues) {
+        if (this.knownIssues.has(issueIdentity(issue))) continue;
+        const threshold = issue.fatal ? 40 : 30;
+        if (snapshot.notification_level <= threshold) {
+          notify(issue.title, issue.message || issue.dbx_path || "Open Maestral for details.");
+        }
+      }
+    }
+    this.knownIssues = next;
+  }
+
+  private setDisconnected(error: unknown, reconnect = false, reconnectDelay = 3000): void {
+    this.pollGeneration += 1;
+    this.connection = "disconnected";
+    this.connectionError = errorMessage(error);
+    this.render();
+    void this.api.updateTray({
+      status: "Daemon unavailable",
+      account: null,
+      usage: null,
+      recentChanges: [],
+      paused: false,
+      daemonAvailable: false,
+      canOpenFolder: false,
+      notificationsSnoozed: false,
+    });
+    if (reconnect && this.reconnectTimer === null) {
+      this.reconnectTimer = window.setTimeout(() => void this.connect(), reconnectDelay);
+    }
+  }
+
+  private render(): void {
+    this.root.replaceChildren();
+    if (this.connection !== "connected" || !this.snapshot) {
+      this.root.append(this.renderConnection());
+    } else if (this.snapshot.setup_phase !== "complete") {
+      this.root.append(this.renderSetup());
+    } else {
+      this.root.append(this.renderShell());
+    }
+    if (this.toast) this.root.append(this.renderToast(this.toast));
+    if (this.dialogMode) {
+      const dialog = this.renderAccountDialog(this.dialogMode);
+      this.root.append(dialog);
+      dialog.showModal();
+    }
+  }
+
+  private renderConnection(): HTMLElement {
+    const connecting = this.connection === "connecting";
+    const card = h(
+      "main",
+      { className: "connection-view" },
+      h("div", { className: "brand-mark brand-mark-large" }, icon("logo", 34)),
+      h("h1", { text: "Maestral" }),
+      h("p", {
+        className: "connection-message",
+        text: connecting ? "Starting the sync service…" : "Maestral could not reach the sync service.",
+      }),
+    );
+    if (connecting) {
+      card.append(h("div", { className: "spinner", role: "status", "aria-label": "Connecting" }));
+    } else {
+      card.append(
+        h("p", { className: "error-detail", text: this.connectionError }),
+        this.button("Try again", "primary", () => void this.connect(), "refresh"),
+      );
+    }
+    return card;
+  }
+
+  private renderSetup(): HTMLElement {
+    const snapshot = this.requireSnapshot();
+    const phases = ["link", "folder", "selective_sync"] as const;
+    const step = Math.max(0, phases.indexOf(snapshot.setup_phase as (typeof phases)[number]));
+    const shell = h(
+      "main",
+      { className: "setup-shell" },
+      h(
+        "header",
+        { className: "setup-header" },
+        h("div", { className: "brand-mark" }, icon("logo", 22)),
+        h("span", { className: "brand-name", text: "Maestral" }),
+      ),
+      h(
+        "ol",
+        { className: "setup-progress", "aria-label": "Setup progress" },
+        ...["Connect", "Local folder", "Choose folders"].map((label, index) =>
+          h(
+            "li",
+            {
+              className: index === step ? "current" : index < step ? "complete" : "",
+              "aria-current": index === step ? "step" : null,
+            },
+            h("span", { className: "step-number", text: index < step ? "✓" : index + 1 }),
+            h("span", { text: label }),
+          ),
+        ),
+      ),
+    );
+
+    if (snapshot.setup_phase === "link") shell.append(this.renderLinkStep());
+    if (snapshot.setup_phase === "folder") shell.append(this.renderFolderStep());
+    if (snapshot.setup_phase === "selective_sync") shell.append(this.renderSelectiveSetupStep());
+    return shell;
+  }
+
+  private renderLinkStep(): HTMLElement {
+    const codeInput = h("input", {
+      id: "auth-code",
+      className: "text-input code-input",
+      type: "text",
+      autocomplete: "one-time-code",
+      spellcheck: "false",
+      value: this.authCode,
+      placeholder: "Paste the code from Dropbox",
+      oninput: (event: Event) => {
+        this.authCode = inputValue(event).trim();
+      },
+    });
+    const connect = this.button(
+      this.busyAction === "link" ? "Connecting…" : "Connect account",
+      "primary",
+      () => void this.linkAccount(),
+    );
+    connect.disabled = this.busyAction !== null;
+
+    return h(
+      "section",
+      { className: "setup-card", "aria-labelledby": "setup-title" },
+      h("p", { className: "eyebrow", text: "Step 1 of 3" }),
+      h("h1", { id: "setup-title", text: "Connect Dropbox" }),
+      h("p", {
+        className: "lead",
+        text: "Maestral opens Dropbox in your browser. Dropbox then gives you a code to paste here.",
+      }),
+      this.button(this.authOpened ? "Open Dropbox again" : "Open Dropbox", "secondary", () =>
+        void this.openDropboxAuth(), "external"),
+      h("div", { className: "field" }, h("label", { for: "auth-code", text: "Authorisation code" }), codeInput),
+      h(
+        "label",
+        { className: "check-row" },
+        h("input", {
+          type: "checkbox",
+          checked: this.allowPlaintextKeyring,
+          onchange: (event: Event) => {
+            this.allowPlaintextKeyring = checked(event);
+          },
+        }),
+        h(
+          "span",
+          {},
+          h("span", { className: "check-title", text: "Allow plain-text token storage" }),
+          h("span", {
+            className: "check-help",
+            text: "Use this only when your system has no secure keyring.",
+          }),
+        ),
+      ),
+      h("footer", { className: "setup-actions" }, connect),
+    );
+  }
+
+  private renderFolderStep(): HTMLElement {
+    const riskyPath = looksLikeOfficialDropboxFolder(this.selectedLocalPath);
+    const pathInput = h("input", {
+      id: "local-folder",
+      className: `text-input${riskyPath || this.localPathError ? " invalid" : ""}`,
+      type: "text",
+      value: this.selectedLocalPath,
+      placeholder: "Choose a folder",
+      "aria-invalid": riskyPath || Boolean(this.localPathError),
+      "aria-describedby": "folder-warning folder-error",
+      oninput: (event: Event) => {
+        this.selectedLocalPath = inputValue(event);
+        this.localPathError = "";
+        this.confirmedSeparateFolder = false;
+      },
+      onblur: () => this.render(),
+    });
+    const continueButton = this.button(
+      this.busyAction === "folder" ? "Creating folder…" : "Continue",
+      "primary",
+      () => void this.createLocalFolder(),
+    );
+    continueButton.disabled =
+      this.busyAction !== null || !this.selectedLocalPath || riskyPath || !this.confirmedSeparateFolder;
+
+    return h(
+      "section",
+      { className: "setup-card", "aria-labelledby": "setup-title" },
+      h("p", { className: "eyebrow", text: "Step 2 of 3" }),
+      h("h1", { id: "setup-title", text: "Choose a separate local folder" }),
+      h("p", {
+        className: "lead",
+        text: "This folder will hold the Dropbox files that Maestral downloads.",
+      }),
+      h(
+        "aside",
+        { id: "folder-warning", className: "warning-panel" },
+        icon("alert", 20),
+        h(
+          "div",
+          {},
+          h("h2", { text: "Do not share a folder with the Dropbox app" }),
+          h("p", {
+            text: "Never point both apps at the same local folder, even if you do not run them together. Create a separate folder for Maestral.",
+          }),
+        ),
+      ),
+      h(
+        "div",
+        { className: "field" },
+        h("label", { for: "local-folder", text: "Maestral folder" }),
+        h(
+          "div",
+          { className: "path-picker" },
+          pathInput,
+          this.button("Choose…", "secondary", () => void this.pickLocalFolder(), "folder"),
+        ),
+        h("p", {
+          id: "folder-error",
+          className: "field-error",
+          role: "alert",
+          text: riskyPath
+            ? "That looks like the official Dropbox folder. Choose another folder, such as Dropbox (Maestral)."
+            : this.localPathError,
+        }),
+      ),
+      h(
+        "label",
+        { className: "check-row" },
+        h("input", {
+          type: "checkbox",
+          checked: this.confirmedSeparateFolder,
+          onchange: (event: Event) => {
+            this.confirmedSeparateFolder = checked(event);
+            this.render();
+          },
+        }),
+        h(
+          "span",
+          {},
+          h("span", { className: "check-title", text: "Use this folder only with Maestral" }),
+          h("span", {
+            className: "check-help",
+            text: "I will not use it with the official Dropbox app, now or later.",
+          }),
+        ),
+      ),
+      h("footer", { className: "setup-actions" }, continueButton),
+    );
+  }
+
+  private renderSelectiveSetupStep(): HTMLElement {
+    const startButton = this.button(
+      this.busyAction === "start-sync" ? "Starting sync…" : "Start sync",
+      "primary",
+      () => void this.finishSetup(),
+    );
+    startButton.disabled = this.busyAction !== null;
+
+    return h(
+      "section",
+      { className: "setup-card setup-card-wide", "aria-labelledby": "setup-title" },
+      h("p", { className: "eyebrow", text: "Step 3 of 3" }),
+      h("h1", { id: "setup-title", text: "Choose folders to sync" }),
+      h("p", {
+        className: "lead",
+        text: "Clear a folder to keep it in Dropbox without downloading it to this computer.",
+      }),
+      this.renderFolderTree(),
+      h("footer", { className: "setup-actions" }, startButton),
+    );
+  }
+
+  private renderShell(): HTMLElement {
+    return h(
+      "div",
+      { className: "app-shell" },
+      this.renderSidebar(),
+      h("main", { className: "content" }, this.renderScreen()),
+    );
+  }
+
+  private renderSidebar(): HTMLElement {
+    const snapshot = this.requireSnapshot();
+    const issueCount = snapshot.sync_errors.length + snapshot.fatal_errors.length;
+    const nav: Array<{ id: Screen; label: string; icon: IconName; badge?: number }> = [
+      { id: "activity", label: "Activity", icon: "activity" },
+      { id: "issues", label: "Sync issues", icon: "alert", badge: issueCount },
+      { id: "selective", label: "Selective sync", icon: "folders" },
+      { id: "settings", label: "Settings", icon: "settings" },
+    ];
+    const aside = h(
+      "aside",
+      { className: "sidebar" },
+      h(
+        "div",
+        { className: "sidebar-brand" },
+        h("div", { className: "brand-mark" }, icon("logo", 22)),
+        h("span", { className: "brand-name", text: "Maestral" }),
+      ),
+      h(
+        "nav",
+        { className: "nav-list", "aria-label": "Main navigation" },
+        ...nav.map((item) => {
+          const button = h(
+            "button",
+            {
+              className: `nav-item${this.screen === item.id ? " selected" : ""}`,
+              type: "button",
+              "aria-current": this.screen === item.id ? "page" : null,
+              onclick: () => {
+                this.screen = item.id;
+                this.render();
+                if (item.id === "selective") void this.loadRootFolders();
+              },
+            },
+            icon(item.icon, 19),
+            h("span", { text: item.label }),
+          );
+          if (item.badge) button.append(h("span", { className: "nav-badge", text: item.badge }));
+          return button;
+        }),
+      ),
+    );
+
+    if (snapshot.account) {
+      aside.append(
+        h(
+          "div",
+          { className: "account-chip" },
+          h("span", {
+            className: "avatar",
+            "aria-hidden": "true",
+            text: initials(snapshot.account.display_name || snapshot.account.email),
+          }),
+          h(
+            "span",
+            { className: "account-copy" },
+            h("span", { className: "account-name", text: snapshot.account.display_name }),
+            h("span", { className: "account-email", text: snapshot.account.email }),
+          ),
+        ),
+      );
+    }
+    return aside;
+  }
+
+  private renderScreen(): Child {
+    switch (this.screen) {
+      case "issues":
+        return this.renderIssues();
+      case "selective":
+        return this.renderSelectiveSync();
+      case "settings":
+        return this.renderSettings();
+      default:
+        return this.renderActivity();
+    }
+  }
+
+  private renderPageHeader(title: string, description: string, action?: Child): HTMLElement {
+    return h(
+      "header",
+      { className: "page-header" },
+      h("div", {}, h("h1", { text: title }), h("p", { text: description })),
+      action,
+    );
+  }
+
+  private renderActivity(): HTMLElement {
+    const snapshot = this.requireSnapshot();
+    const status = statusPresentation(snapshot);
+    const activities = [...snapshot.activity]
+      .sort((a, b) => eventTime(b) - eventTime(a))
+      .slice(0, 30);
+    const toggleButton = this.button(
+      snapshot.paused ? "Resume sync" : "Pause sync",
+      "secondary",
+      () => void this.toggleSync(),
+      snapshot.paused ? "play" : "pause",
+    );
+    toggleButton.disabled = this.busyAction !== null;
+    const openButton = this.button(
+      "Open folder",
+      "secondary",
+      () => void revealPath(snapshot.dropbox_path),
+      "folder",
+    );
+    openButton.disabled = !snapshot.dropbox_path;
+
+    const page = h(
+      "div",
+      { className: "page" },
+      this.renderPageHeader("Activity", "Your Dropbox status and recent changes."),
+      h(
+        "section",
+        { className: `status-card ${status.tone}`, "aria-label": "Sync status" },
+        h("div", { className: "status-orb", "aria-hidden": "true" }, status.icon),
+        h(
+          "div",
+          { className: "status-copy" },
+          h("p", { className: "status-label", text: status.label }),
+          h("p", { className: "status-detail", text: status.detail }),
+        ),
+        h("div", { className: "status-actions" }, toggleButton, openButton),
+      ),
+    );
+
+    if (snapshot.space_usage) page.append(this.renderUsage(snapshot));
+    page.append(
+      h(
+        "section",
+        { className: "section-block", "aria-labelledby": "recent-title" },
+        h(
+          "div",
+          { className: "section-heading" },
+          h("h2", { id: "recent-title", text: "Recent changes" }),
+          h("span", { className: "section-meta", text: `${activities.length} shown` }),
+        ),
+        activities.length > 0
+          ? h("div", { className: "activity-list" }, ...activities.map((event) => this.renderActivityRow(event)))
+          : this.emptyState("activity", "No recent changes", "New uploads and downloads will appear here."),
+      ),
+    );
+    return page;
+  }
+
+  private renderUsage(snapshot: AppSnapshot): HTMLElement {
+    const usage = snapshot.space_usage!;
+    const percent = usagePercent(usage.used, usage.allocated);
+    return h(
+      "section",
+      { className: "usage-card", "aria-label": "Dropbox storage" },
+      h(
+        "div",
+        {},
+        h("p", { className: "usage-title", text: "Dropbox storage" }),
+        h("p", {
+          className: "usage-copy",
+          text:
+            usage.allocated > 0
+              ? `${formatBytes(usage.used, "0 B")} of ${formatBytes(usage.allocated, "0 B")} used`
+              : `${formatBytes(usage.used, "0 B")} used`,
+        }),
+      ),
+      h(
+        "div",
+        {
+          className: "usage-track",
+          role: "progressbar",
+          "aria-label": "Dropbox storage used",
+          "aria-valuenow": Math.round(percent),
+          "aria-valuemin": 0,
+          "aria-valuemax": 100,
+        },
+        h("span", { className: "usage-fill", style: `transform: scaleX(${percent / 100})` }),
+      ),
+    );
+  }
+
+  private renderActivityRow(event: SyncEvent): HTMLElement {
+    const directionLabel = event.direction === "up" ? "Uploaded" : "Downloaded";
+    const current = !isCompletedSyncEvent(event);
+    const progress = event.size > 0 ? Math.min(100, (event.completed / event.size) * 100) : 0;
+    return h(
+      "article",
+      { className: "activity-row" },
+      h(
+        "div",
+        { className: `event-icon ${event.direction}` },
+        icon(event.direction === "up" ? "arrow-up" : "arrow-down", 17),
+      ),
+      h(
+        "div",
+        { className: "event-copy" },
+        h("p", { className: "event-name", text: basename(event.dbx_path) }),
+        h("p", { className: "event-path", text: event.dbx_path }),
+        current && event.size > 0
+          ? h(
+              "div",
+              {
+                className: "event-progress",
+                role: "progressbar",
+                "aria-valuenow": Math.round(progress),
+                "aria-valuemin": 0,
+                "aria-valuemax": 100,
+              },
+              h("span", { style: `transform: scaleX(${progress / 100})` }),
+            )
+          : null,
+      ),
+      h(
+        "div",
+        { className: "event-meta" },
+        h("span", { text: current ? capitalise(event.status) : directionLabel }),
+        h("time", { text: formatRelativeTime(eventTime(event)) }),
+      ),
+    );
+  }
+
+  private renderIssues(): HTMLElement {
+    const snapshot = this.requireSnapshot();
+    const issues = [...snapshot.fatal_errors, ...snapshot.sync_errors];
+    const clear = this.button("Clear stopped errors", "secondary", () =>
+      void this.perform("clear-errors", () => this.api.clearFatalErrors(), "Stopped errors cleared"), "check");
+    clear.disabled = snapshot.fatal_errors.length === 0 || this.busyAction !== null;
+
+    return h(
+      "div",
+      { className: "page" },
+      this.renderPageHeader(
+        "Sync issues",
+        "Files that need your attention appear here.",
+        snapshot.fatal_errors.length ? clear : null,
+      ),
+      issues.length > 0
+        ? h(
+            "section",
+            { className: "issue-list", "aria-label": "Current sync issues" },
+            ...issues.map((issue) => this.renderIssue(issue)),
+          )
+        : this.emptyState("check", "No sync issues", "Maestral has not found a problem."),
+    );
+  }
+
+  private renderIssue(issue: SyncIssue): HTMLElement {
+    return h(
+      "article",
+      { className: `issue-card${issue.fatal ? " fatal" : ""}` },
+      h("div", { className: "issue-icon" }, icon("alert", 19)),
+      h(
+        "div",
+        { className: "issue-copy" },
+        h("h2", { text: issue.title }),
+        h("p", { text: issue.message }),
+        issue.dbx_path ? h("code", { text: issue.dbx_path }) : null,
+      ),
+      issue.local_path
+        ? this.button("Show file", "quiet", () => void revealPath(issue.local_path!), "folder")
+        : null,
+    );
+  }
+
+  private renderSelectiveSync(): HTMLElement {
+    return h(
+      "div",
+      { className: "page" },
+      this.renderPageHeader("Selective sync", "Choose which Dropbox folders stay on this computer."),
+      h(
+        "aside",
+        { className: "info-panel" },
+        h("p", {
+          text: "Changes apply at once. Clearing a folder removes its local copy but keeps it in Dropbox.",
+        }),
+      ),
+      h(
+        "section",
+        { className: "tree-card", "aria-labelledby": "folders-title" },
+        h(
+          "div",
+          { className: "section-heading tree-heading" },
+          h("h2", { id: "folders-title", text: "Dropbox folders" }),
+          this.button("Reload", "quiet", () => void this.loadRootFolders(true), "refresh"),
+        ),
+        this.renderFolderTree(),
+      ),
+    );
+  }
+
+  private renderFolderTree(): HTMLElement {
+    if (this.foldersLoading && this.folders.length === 0) {
+      return h(
+        "div",
+        { className: "tree-loading", role: "status" },
+        h("span", { className: "spinner spinner-small" }),
+        "Loading Dropbox folders…",
+      );
+    }
+    if (this.folderError) {
+      return h(
+        "div",
+        { className: "tree-error", role: "alert" },
+        h("p", { text: this.folderError }),
+        this.button("Try again", "secondary", () => void this.loadRootFolders(true), "refresh"),
+      );
+    }
+    if (this.folders.length === 0) {
+      return this.emptyState("folder", "No folders found", "Files in the Dropbox root will still sync.");
+    }
+    return h(
+      "div",
+      { className: "folder-tree", role: "tree", "aria-label": "Dropbox folders" },
+      ...this.folders.map((node) => this.renderFolderNode(node, 1)),
+    );
+  }
+
+  private renderFolderNode(node: FolderTreeNode, level: number): HTMLElement {
+    const snapshot = this.requireSnapshot();
+    const state = selectionState(node.path_lower, snapshot.excluded_items);
+    const checkbox = h("input", {
+      className: "folder-checkbox",
+      type: "checkbox",
+      checked: state !== "excluded",
+      indeterminate: state === "mixed",
+      "aria-label": `Sync ${node.name}`,
+      onchange: () => void this.toggleFolder(node.path_lower, state),
+    });
+    const expand = h(
+      "button",
+      {
+        className: `tree-toggle${node.expanded ? " expanded" : ""}`,
+        type: "button",
+        "aria-label": node.expanded ? `Collapse ${node.name}` : `Expand ${node.name}`,
+        "aria-expanded": node.expanded,
+        onclick: () => void this.toggleFolderExpanded(node),
+      },
+      node.loading ? h("span", { className: "spinner spinner-tiny" }) : icon("chevron", 16),
+    );
+    const item = h(
+      "div",
+      {
+        className: "tree-item",
+        role: "treeitem",
+        "aria-level": level,
+        "aria-expanded": node.expanded,
+        "aria-checked": state === "mixed" ? "mixed" : state === "included",
+      },
+      h(
+        "div",
+        { className: "tree-row", style: `--tree-depth: ${level - 1}` },
+        expand,
+        checkbox,
+        icon("folder", 18),
+        h("span", { className: "tree-name", text: node.name }),
+        h("span", {
+          className: `selection-label ${state}`,
+          text: state === "excluded" ? "Not synced" : state === "mixed" ? "Some folders" : "Synced",
+        }),
+      ),
+    );
+    if (node.expanded && node.children) {
+      item.append(
+        h(
+          "div",
+          { role: "group" },
+          ...node.children.map((child) => this.renderFolderNode(child, level + 1)),
+        ),
+      );
+    }
+    return item;
+  }
+
+  private renderSettings(): HTMLElement {
+    const snapshot = this.requireSnapshot();
+    const notificationLevel = String(snapshot.notification_level);
+    const downloadMbps = snapshot.bandwidth_limit_down / 1_000_000;
+    const uploadMbps = snapshot.bandwidth_limit_up / 1_000_000;
+
+    return h(
+      "div",
+      { className: "page settings-page" },
+      this.renderPageHeader("Settings", "Change how Maestral starts, syncs, and notifies you."),
+      this.settingsGroup(
+        "General",
+        this.toggleSetting(
+          "Start Maestral when I sign in",
+          "Keep sync available after a restart.",
+          this.autostart,
+          (enabled) => void this.changeAutostart(enabled),
+        ),
+        this.toggleSetting(
+          "Native notifications",
+          "Show completed downloads and sync problems.",
+          snapshot.notification_level < 100 && this.notificationsGranted,
+          (enabled) => void this.changeNotifications(enabled),
+        ),
+        this.selectSetting(
+          "Notify me about",
+          "The daemon filters events before the app shows them.",
+          notificationLevel,
+          [
+            ["15", "All file changes"],
+            ["30", "Sync issues"],
+            ["40", "Stopped sync only"],
+            ["100", "Nothing"],
+          ],
+          (value) => void this.changeNotificationLevel(Number(value)),
+        ),
+        this.selectSetting(
+          "Snooze file notifications",
+          "Errors still appear while file notifications are quiet.",
+          snapshot.notification_snooze > 0 ? "active" : "0",
+          [
+            ["0", "Not snoozed"],
+            ["30", "30 minutes"],
+            ["60", "1 hour"],
+            ["480", "8 hours"],
+            ...(snapshot.notification_snooze > 0
+              ? [["active", `${Math.ceil(snapshot.notification_snooze)} minutes left`] as [string, string]]
+              : []),
+          ],
+          (value) =>
+            void this.setDaemonProperty(
+              "notification_snooze",
+              value === "active" ? snapshot.notification_snooze : Number(value),
+              Number(value) > 0 ? "Notifications snoozed" : "Notifications resumed",
+            ),
+        ),
+      ),
+      this.settingsGroup(
+        "Bandwidth",
+        this.numberSetting(
+          "Download limit",
+          `Current: ${formatRate(snapshot.bandwidth_limit_down)}`,
+          downloadMbps,
+          (value) => void this.setBandwidth("bandwidth_limit_down", value),
+        ),
+        this.numberSetting(
+          "Upload limit",
+          `Current: ${formatRate(snapshot.bandwidth_limit_up)}`,
+          uploadMbps,
+          (value) => void this.setBandwidth("bandwidth_limit_up", value),
+        ),
+      ),
+      this.renderUpdateSettings(),
+      this.renderAccountSettings(),
+    );
+  }
+
+  private renderUpdateSettings(): HTMLElement {
+    const daemonVersion = this.handshakeInfo?.daemon_version || this.requireSnapshot().version;
+    let action: Child;
+    if (this.update.available) {
+      action = this.button(
+        this.update.progress === null
+          ? `Install ${this.update.available.version}`
+          : `Downloading ${Math.round(this.update.progress * 100)}%`,
+        "primary",
+        () => void this.installUpdate(),
+      );
+    } else {
+      action = this.button(
+        this.update.checking ? "Checking…" : "Check for updates",
+        "secondary",
+        () => void this.checkForUpdates(),
+        "refresh",
+      );
+    }
+    if (action instanceof HTMLButtonElement) action.disabled = this.update.checking;
+
+    return this.settingsGroup(
+      "Software updates",
+      h(
+        "div",
+        { className: "version-row" },
+        h(
+          "div",
+          {},
+          h("p", { className: "setting-title", text: `Maestral app ${this.appVersion || "…"}` }),
+          h("p", { className: "setting-help", text: `Sync service ${daemonVersion || "…"}` }),
+          this.update.message ? h("p", { className: "update-message", text: this.update.message }) : null,
+        ),
+        action,
+      ),
+    );
+  }
+
+  private renderAccountSettings(): HTMLElement {
+    const account = this.requireSnapshot().account;
+    return this.settingsGroup(
+      "Dropbox account",
+      h(
+        "div",
+        { className: "account-setting" },
+        h(
+          "div",
+          {},
+          h("p", { className: "setting-title", text: account?.email || "No account linked" }),
+          h("p", {
+            className: "setting-help",
+            text: "Your local files stay in place if you unlink this account.",
+          }),
+        ),
+        h(
+          "div",
+          { className: "button-group" },
+          this.button("Relink", "secondary", () => {
+            this.dialogReturnFocus = "relink";
+            this.dialogMode = "relink";
+            this.render();
+          }),
+          this.button("Unlink", "danger", () => {
+            this.dialogReturnFocus = "unlink";
+            this.dialogMode = "unlink";
+            this.render();
+          }),
+        ),
+      ),
+    );
+  }
+
+  private settingsGroup(title: string, ...children: Child[]): HTMLElement {
+    return h(
+      "section",
+      { className: "settings-group" },
+      h("h2", { text: title }),
+      h("div", { className: "settings-card" }, ...children),
+    );
+  }
+
+  private toggleSetting(
+    title: string,
+    help: string,
+    value: boolean,
+    onChange: (value: boolean) => void,
+  ): HTMLElement {
+    return h(
+      "label",
+      { className: "setting-row" },
+      h(
+        "span",
+        {},
+        h("span", { className: "setting-title", text: title }),
+        h("span", { className: "setting-help", text: help }),
+      ),
+      h(
+        "span",
+        { className: "switch" },
+        h("input", {
+          type: "checkbox",
+          role: "switch",
+          checked: value,
+          onchange: (event: Event) => onChange(checked(event)),
+        }),
+        h("span", { className: "switch-track", "aria-hidden": "true" }),
+      ),
+    );
+  }
+
+  private selectSetting(
+    title: string,
+    help: string,
+    value: string,
+    options: Array<[string, string]>,
+    onChange: (value: string) => void,
+  ): HTMLElement {
+    return h(
+      "label",
+      { className: "setting-row" },
+      h(
+        "span",
+        {},
+        h("span", { className: "setting-title", text: title }),
+        h("span", { className: "setting-help", text: help }),
+      ),
+      h(
+        "select",
+        { className: "select-input", value, onchange: (event: Event) => onChange(inputValue(event)) },
+        ...options.map(([optionValue, label]) =>
+          h("option", { value: optionValue, selected: optionValue === value, text: label }),
+        ),
+      ),
+    );
+  }
+
+  private numberSetting(
+    title: string,
+    help: string,
+    value: number,
+    onChange: (value: number) => void,
+  ): HTMLElement {
+    return h(
+      "label",
+      { className: "setting-row" },
+      h(
+        "span",
+        {},
+        h("span", { className: "setting-title", text: title }),
+        h("span", { className: "setting-help", text: help }),
+      ),
+      h(
+        "span",
+        { className: "number-control" },
+        h("input", {
+          className: "number-input",
+          type: "number",
+          min: 0,
+          step: 0.1,
+          value: Number.isInteger(value) ? value : value.toFixed(1),
+          "aria-label": `${title} in megabytes per second`,
+          onchange: (event: Event) => onChange(Math.max(0, Number(inputValue(event)) || 0)),
+        }),
+        h("span", { text: "MB/s" }),
+      ),
+    );
+  }
+
+  private renderAccountDialog(mode: Exclude<DialogMode, null>): HTMLDialogElement {
+    const relink = mode === "relink";
+    const cancel = () => {
+      const returnFocus = this.dialogReturnFocus;
+      this.dialogMode = null;
+      this.dialogReturnFocus = null;
+      this.render();
+      window.queueMicrotask(() => {
+        const label = returnFocus === "relink" ? "Relink" : returnFocus === "unlink" ? "Unlink" : "";
+        [...this.root.querySelectorAll<HTMLButtonElement>("button")]
+          .find((button) => button.textContent === label)
+          ?.focus();
+      });
+    };
+    const confirmButton = this.button(
+      this.busyAction === "unlink" ? "Unlinking…" : relink ? "Unlink and relink" : "Unlink account",
+      "danger",
+      () => void this.confirmUnlink(relink),
+    );
+    confirmButton.disabled = this.busyAction !== null;
+    return h(
+      "dialog",
+      {
+        className: "dialog-layer",
+        "aria-labelledby": "dialog-title",
+        oncancel: (event: Event) => {
+          event.preventDefault();
+          cancel();
+        },
+        onclick: (event: Event) => {
+          if (event.target === event.currentTarget) cancel();
+        },
+      },
+      h(
+        "section",
+        {
+          className: "dialog-card",
+        },
+        h("div", { className: "dialog-icon" }, icon("alert", 22)),
+        h("h2", {
+          id: "dialog-title",
+          text: relink ? "Relink this Dropbox account?" : "Unlink this Dropbox account?",
+        }),
+        h("p", {
+          text: relink
+            ? "Maestral will stop sync, clear its index, and ask you to connect Dropbox again. Your local files stay in place."
+            : "Maestral will stop sync and clear its index. Your local files stay in place.",
+        }),
+        h(
+          "footer",
+          { className: "dialog-actions" },
+          this.button("Cancel", "secondary", cancel),
+          confirmButton,
+        ),
+      ),
+    ) as HTMLDialogElement;
+  }
+
+  private renderToast(toast: Toast): HTMLElement {
+    return h(
+      "div",
+      {
+        className: `toast ${toast.tone}`,
+        role: toast.tone === "error" ? "alert" : "status",
+        "aria-live": toast.tone === "error" ? "assertive" : "polite",
+      },
+      toast.tone === "success" ? icon("check", 18) : toast.tone === "error" ? icon("alert", 18) : null,
+      h("span", { text: toast.message }),
+    );
+  }
+
+  private emptyState(iconName: IconName, title: string, copy: string): HTMLElement {
+    return h(
+      "div",
+      { className: "empty-state" },
+      h("div", { className: "empty-icon" }, icon(iconName, 24)),
+      h("h2", { text: title }),
+      h("p", { text: copy }),
+    );
+  }
+
+  private button(
+    label: string,
+    style: "primary" | "secondary" | "quiet" | "danger",
+    action: () => void,
+    iconName?: IconName,
+  ): HTMLButtonElement {
+    return h(
+      "button",
+      { className: `button ${style}`, type: "button", onclick: action },
+      iconName ? icon(iconName, 17) : null,
+      h("span", { text: label }),
+    );
+  }
+
+  private async openDropboxAuth(): Promise<void> {
+    await this.perform("auth-url", async () => {
+      const url = await this.api.getAuthUrl();
+      await openExternalUrl(url);
+      this.authOpened = true;
+      this.render();
+    });
+  }
+
+  private async linkAccount(): Promise<void> {
+    if (!this.authCode) {
+      this.showToast("Paste the authorisation code from Dropbox", "error");
+      return;
+    }
+    await this.perform("link", async () => {
+      const result = await this.api.link(this.authCode, this.allowPlaintextKeyring);
+      if (result === 1) throw new Error("Dropbox did not accept that code");
+      if (result === 2) throw new Error("Dropbox could not be reached");
+      await this.refreshSnapshot();
+    });
+  }
+
+  private async pickLocalFolder(): Promise<void> {
+    const selected = await chooseFolder(this.selectedLocalPath || undefined);
+    if (selected) {
+      this.selectedLocalPath = selected;
+      this.localPathError = "";
+      this.confirmedSeparateFolder = false;
+      this.render();
+    }
+  }
+
+  private async createLocalFolder(): Promise<void> {
+    const path = this.selectedLocalPath.trim();
+    if (!path) {
+      this.localPathError = "Choose a local folder.";
+      this.render();
+      return;
+    }
+    if (looksLikeOfficialDropboxFolder(path)) {
+      this.localPathError = "Choose a folder that the official Dropbox app does not use.";
+      this.render();
+      return;
+    }
+    await this.perform("folder", async () => {
+      await this.api.createDropboxDirectory(path);
+      await this.refreshSnapshot();
+      await this.loadRootFolders(true);
+    });
+  }
+
+  private async finishSetup(): Promise<void> {
+    await this.perform("start-sync", async () => {
+      await this.api.startSync();
+      await this.refreshSnapshot();
+      this.showToast("Sync started", "success");
+    });
+  }
+
+  private async toggleSync(): Promise<void> {
+    const snapshot = this.requireSnapshot();
+    await this.perform(
+      "toggle-sync",
+      () => (snapshot.paused ? this.api.startSync() : this.api.stopSync()),
+      snapshot.paused ? "Sync resumed" : "Sync paused",
+    );
+  }
+
+  private async loadRootFolders(force = false): Promise<void> {
+    if ((this.foldersLoading || this.folders.length > 0) && !force) return;
+    this.foldersLoading = true;
+    this.folderError = "";
+    this.render();
+    try {
+      const folders = await this.api.listFolders("/");
+      this.folders = folders
+        .sort((a, b) => a.name.localeCompare(b.name))
+        .map(createFolderNode);
+    } catch (error) {
+      this.folderError = errorMessage(error);
+    } finally {
+      this.foldersLoading = false;
+      this.render();
+    }
+  }
+
+  private async toggleFolderExpanded(node: FolderTreeNode): Promise<void> {
+    if (node.expanded) {
+      this.folders = replaceNode(this.folders, node.path_lower, (current) => ({
+        ...current,
+        expanded: false,
+      }));
+      this.render();
+      return;
+    }
+    if (node.children !== null) {
+      this.folders = replaceNode(this.folders, node.path_lower, (current) => ({
+        ...current,
+        expanded: true,
+      }));
+      this.render();
+      return;
+    }
+
+    this.folders = replaceNode(this.folders, node.path_lower, (current) => ({
+      ...current,
+      expanded: true,
+      loading: true,
+    }));
+    this.render();
+    try {
+      const folders = await this.api.listFolders(node.path_display);
+      this.folders = replaceNode(this.folders, node.path_lower, (current) => ({
+        ...current,
+        children: folders.sort((a, b) => a.name.localeCompare(b.name)).map(createFolderNode),
+        loading: false,
+      }));
+    } catch (error) {
+      this.folders = replaceNode(this.folders, node.path_lower, (current) => ({
+        ...current,
+        expanded: false,
+        loading: false,
+      }));
+      this.showToast(errorMessage(error), "error");
+    }
+    this.render();
+  }
+
+  private async toggleFolder(path: string, state: ReturnType<typeof selectionState>): Promise<void> {
+    await this.perform("folder-selection", async () => {
+      if (state === "excluded") await this.api.include(path);
+      else await this.api.exclude(path);
+      await this.refreshSnapshot();
+    });
+  }
+
+  private async changeAutostart(enabled: boolean): Promise<void> {
+    const previous = this.autostart;
+    this.autostart = enabled;
+    this.render();
+    try {
+      await setAutostart(enabled);
+      this.showToast(enabled ? "Maestral will start when you sign in" : "Start at sign-in turned off", "success");
+    } catch (error) {
+      this.autostart = previous;
+      this.render();
+      this.showToast(errorMessage(error), "error");
+    }
+  }
+
+  private async changeNotifications(enabled: boolean): Promise<void> {
+    let granted = this.notificationsGranted;
+    if (enabled && !granted) granted = await requestNotificationPermission();
+    this.notificationsGranted = granted;
+    if (enabled && !granted) {
+      this.showToast("Notification permission was not granted", "error");
+      this.render();
+      return;
+    }
+    await this.setDaemonProperty("notification_level", enabled ? 15 : 100, enabled ? "Notifications on" : "Notifications off");
+  }
+
+  private async changeNotificationLevel(level: number): Promise<void> {
+    if (level < 100 && !this.notificationsGranted) {
+      this.notificationsGranted = await requestNotificationPermission();
+      if (!this.notificationsGranted) {
+        this.showToast("Notification permission was not granted", "error");
+        this.render();
+        return;
+      }
+    }
+    await this.setDaemonProperty("notification_level", level, "Notification setting saved");
+  }
+
+  private async setBandwidth(
+    property: "bandwidth_limit_down" | "bandwidth_limit_up",
+    megabytesPerSecond: number,
+  ): Promise<void> {
+    await this.setDaemonProperty(property, Math.round(megabytesPerSecond * 1_000_000), "Bandwidth limit saved");
+  }
+
+  private async setDaemonProperty(
+    name: WritableProperty,
+    value: unknown,
+    success: string,
+  ): Promise<void> {
+    await this.perform(`set-${name}`, () => this.api.setProperty(name, value), success);
+  }
+
+  private async checkForUpdates(): Promise<void> {
+    this.update = { checking: true, available: null, progress: null, message: null };
+    this.render();
+    try {
+      const available = await checkAppUpdate();
+      this.update = {
+        checking: false,
+        available,
+        progress: null,
+        message: available ? `Version ${available.version} is ready.` : "Maestral is up to date.",
+      };
+    } catch (error) {
+      this.update = {
+        checking: false,
+        available: null,
+        progress: null,
+        message: `Could not check for updates: ${errorMessage(error)}`,
+      };
+    }
+    this.render();
+  }
+
+  private async installUpdate(): Promise<void> {
+    try {
+      await installAppUpdate((downloaded, total) => {
+        this.update.progress = total && total > 0 ? downloaded / total : 0;
+        this.render();
+      });
+    } catch (error) {
+      this.update.progress = null;
+      this.showToast(errorMessage(error), "error");
+    }
+  }
+
+  private async confirmUnlink(relink: boolean): Promise<void> {
+    await this.perform("unlink", async () => {
+      await this.api.unlink();
+      this.dialogMode = null;
+      this.authCode = "";
+      this.authOpened = false;
+      this.folders = [];
+      await this.refreshSnapshot();
+      if (!relink) this.showToast("Dropbox account unlinked", "success");
+    });
+  }
+
+  private async handleTrayAction(action: string): Promise<void> {
+    const snapshot = this.snapshot;
+    if (!snapshot) return;
+    switch (action) {
+      case "toggle-sync":
+        await this.toggleSync();
+        break;
+      case "snooze-notifications":
+        await this.setDaemonProperty("notification_snooze", 30, "Notifications snoozed for 30 minutes");
+        break;
+      case "resume-notifications":
+        await this.setDaemonProperty("notification_snooze", 0, "Notifications resumed");
+        break;
+      case "open-folder":
+        await revealPath(snapshot.dropbox_path);
+        break;
+      case "website":
+        await openExternalUrl("https://getmaestral.com");
+        break;
+    }
+  }
+
+  private async syncTray(): Promise<void> {
+    if (!this.snapshot) return;
+    const status = statusPresentation(this.snapshot);
+    const recentChanges = [...this.snapshot.activity]
+      .sort((a, b) => eventTime(b) - eventTime(a))
+      .slice(0, 5)
+      .map((event) => {
+        const verb = event.direction === "up" ? "Uploaded" : "Downloaded";
+        return `${verb} ${basename(event.dbx_path)} (${formatRelativeTime(eventTime(event))})`;
+      });
+    const usage = this.snapshot.space_usage?.allocated
+      ? `${formatBytes(this.snapshot.space_usage.used, "0 B")} of ${formatBytes(this.snapshot.space_usage.allocated, "0 B")} used`
+      : null;
+    await this.api
+      .updateTray({
+        status: `${status.label} · ${status.detail.replace(/\.$/, "")}`,
+        account: this.snapshot.account?.email ?? null,
+        usage,
+        recentChanges,
+        paused: this.snapshot.paused,
+        daemonAvailable: true,
+        canOpenFolder: Boolean(this.snapshot.dropbox_path),
+        notificationsSnoozed: this.snapshot.notification_snooze > 0,
+      })
+      .catch(() => undefined);
+  }
+
+  private async perform(action: string, task: () => Promise<void>, success?: string): Promise<void> {
+    if (this.busyAction) return;
+    this.busyAction = action;
+    this.render();
+    try {
+      await task();
+      if (success) this.showToast(success, "success");
+      await this.refreshSnapshot();
+    } catch (error) {
+      this.showToast(errorMessage(error), "error");
+    } finally {
+      this.busyAction = null;
+      this.render();
+    }
+  }
+
+  private showToast(message: string, tone: ToastTone): void {
+    this.toast = { message, tone };
+    if (this.toastTimer !== null) window.clearTimeout(this.toastTimer);
+    this.toastTimer = window.setTimeout(() => {
+      this.toast = null;
+      this.toastTimer = null;
+      this.render();
+    }, tone === "error" ? 6000 : 3500);
+    this.render();
+  }
+
+  private requireSnapshot(): AppSnapshot {
+    if (!this.snapshot) throw new Error("The daemon snapshot is not available");
+    return this.snapshot;
+  }
+}
+
+function statusPresentation(snapshot: AppSnapshot): {
+  label: string;
+  detail: string;
+  tone: "good" | "working" | "warning" | "bad";
+  icon: Child;
+} {
+  if (snapshot.fatal_errors.length > 0) {
+    return {
+      label: "Sync stopped",
+      detail: snapshot.fatal_errors[0]?.message || "Open Sync issues for details.",
+      tone: "bad",
+      icon: icon("alert", 26),
+    };
+  }
+  if (snapshot.paused) {
+    return { label: "Sync paused", detail: "Your files will not change until you resume sync.", tone: "warning", icon: icon("pause", 24) };
+  }
+  if (!snapshot.connected) {
+    return { label: "Dropbox is offline", detail: "Maestral will try again when the connection returns.", tone: "warning", icon: icon("refresh", 24) };
+  }
+  const active = deriveActiveSync(snapshot.activity);
+  if (active.itemCount > 0 || /sync|upload|download/i.test(snapshot.status)) {
+    const noun = active.itemCount === 1 ? "item" : "items";
+    return {
+      label: snapshot.status,
+      detail: `${active.itemCount} ${noun} · ${formatBytes(active.remainingBytes, "0 B")} remaining.`,
+      tone: "working",
+      icon: h("span", { className: "spinner spinner-status" }),
+    };
+  }
+  const latest = latestCompletedSyncTime(snapshot.activity);
+  return {
+    label: "Up to date",
+    detail: latest ? `Last synced ${formatRelativeTime(latest).toLowerCase()}.` : "No completed sync yet.",
+    tone: "good",
+    icon: icon("check", 27),
+  };
+}
+
+function eventIdentity(event: SyncEvent): string {
+  return event.id == null ? `${event.direction}:${event.dbx_path}:${event.sync_time}` : String(event.id);
+}
+
+function allIssues(snapshot: AppSnapshot): SyncIssue[] {
+  return [...snapshot.fatal_errors, ...snapshot.sync_errors];
+}
+
+function issueIdentity(issue: SyncIssue): string {
+  return `${issue.fatal}:${issue.title}:${issue.message}:${issue.dbx_path ?? ""}:${issue.local_path ?? ""}`;
+}
+
+function eventTime(event: SyncEvent): number {
+  return event.change_time || event.sync_time;
+}
+
+function inputValue(event: Event): string {
+  return (event.currentTarget as HTMLInputElement | HTMLSelectElement).value;
+}
+
+function checked(event: Event): boolean {
+  return (event.currentTarget as HTMLInputElement).checked;
+}
+
+function initials(value: string): string {
+  const parts = value.trim().split(/\s+/).filter(Boolean);
+  return (parts.length > 1 ? `${parts[0]?.[0]}${parts.at(-1)?.[0]}` : parts[0]?.slice(0, 2) || "M").toUpperCase();
+}
+
+function capitalise(value: string): string {
+  return value ? `${value[0]?.toUpperCase()}${value.slice(1)}` : "Working";
+}
+
+function errorMessage(error: unknown): string {
+  if (error instanceof Error) return error.message;
+  if (typeof error === "string") return error;
+  return "An unknown error occurred";
+}
+
+function delay(milliseconds: number): Promise<void> {
+  return new Promise((resolve) => window.setTimeout(resolve, milliseconds));
+}

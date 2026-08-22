@@ -1,0 +1,42 @@
+app-id: org.getmaestral.Maestral
+runtime: org.gnome.Platform
+runtime-version: "50"
+sdk: org.gnome.Sdk
+command: maestral
+
+finish-args:
+  - --share=ipc
+  - --share=network
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --device=dri
+  - --filesystem=home
+  - --talk-name=org.freedesktop.Notifications
+  - --talk-name=org.freedesktop.secrets
+  - --talk-name=org.kde.StatusNotifierWatcher
+  - --talk-name=org.ayatana
+
+modules:
+  - shared-modules/libayatana-appindicator/libayatana-appindicator-gtk3.json
+  - name: maestral
+    buildsystem: simple
+    build-commands:
+      - ar x maestral.deb
+      - mkdir deb-root
+      - tar -xf data.tar.* -C deb-root
+      - install -Dm755 deb-root/usr/bin/maestral /app/bin/maestral
+      - mkdir -p /app/lib/Maestral
+      - cp -a deb-root/usr/lib/Maestral/. /app/lib/Maestral/
+      - install -Dm644 org.getmaestral.Maestral.desktop /app/share/applications/org.getmaestral.Maestral.desktop
+      - install -Dm644 org.getmaestral.Maestral.metainfo.xml /app/share/metainfo/org.getmaestral.Maestral.metainfo.xml
+      - install -Dm644 app-icon.svg /app/share/icons/hicolor/scalable/apps/org.getmaestral.Maestral.svg
+    sources:
+      - type: file
+        path: maestral.deb
+      - type: file
+        path: org.getmaestral.Maestral.desktop
+      - type: file
+        path: org.getmaestral.Maestral.metainfo.xml
+      - type: file
+        path: ../src-tauri/icons/app-icon.svg
+        dest-filename: app-icon.svg

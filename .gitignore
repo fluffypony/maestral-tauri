@@ -1,0 +1,13 @@
+node_modules/
+dist/
+src-tauri/target/
+src-tauri/gen/
+src-tauri/binaries/maestral-ng-*
+!.gitkeep
+.DS_Store
+*.log
+flatpak/maestral.deb
+flatpak/shared-modules/
+.flatpak-builder/
+flatpak-build/
+flatpak-repo/

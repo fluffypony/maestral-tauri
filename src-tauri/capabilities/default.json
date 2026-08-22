@@ -1,0 +1,16 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "desktop",
+  "description": "Permissions for the Maestral desktop window",
+  "windows": ["main"],
+  "permissions": [
+    "core:default",
+    "autostart:default",
+    "dialog:allow-open",
+    "notification:default",
+    "opener:allow-open-path",
+    "opener:allow-open-url",
+    "process:allow-restart",
+    "updater:default"
+  ]
+}

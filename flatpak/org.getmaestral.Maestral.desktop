@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Maestral
+Comment=Keep selected Dropbox files in sync
+Exec=maestral
+Icon=org.getmaestral.Maestral
+Categories=Network;FileTransfer;Utility;
+Terminal=false
+StartupNotify=true
+X-GNOME-UsesNotifications=true
