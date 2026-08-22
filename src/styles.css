@@ -689,6 +689,104 @@ code {
   font-size: 0.79rem;
 }
 
+.selective-mode-control {
+  min-width: 0;
+  margin: 1rem 0;
+  padding: 0;
+  border: 0;
+}
+
+.selective-mode-control legend {
+  margin-bottom: 0.5rem;
+  color: var(--text-secondary);
+  font-size: 0.75rem;
+  font-weight: 680;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.selective-mode-options {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.6rem;
+}
+
+.selective-mode-option {
+  display: flex;
+  min-width: 0;
+  align-items: flex-start;
+  gap: 0.65rem;
+  padding: 0.8rem;
+  border: 1px solid var(--line);
+  border-radius: 0.72rem;
+  background: var(--surface);
+  cursor: pointer;
+}
+
+.selective-mode-option:has(input:checked) {
+  border-color: color-mix(in srgb, var(--accent) 52%, var(--line));
+  background: var(--accent-soft);
+}
+
+.selective-mode-option:has(input:focus-visible) {
+  outline: 3px solid color-mix(in srgb, var(--accent) 32%, transparent);
+  outline-offset: 2px;
+}
+
+.selective-mode-option input {
+  width: 1rem;
+  height: 1rem;
+  margin: 0.15rem 0 0;
+  accent-color: var(--accent);
+}
+
+.selective-mode-option > span {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+}
+
+.selective-mode-title {
+  font-size: 0.82rem;
+  font-weight: 650;
+}
+
+.selective-mode-help {
+  margin-top: 0.18rem;
+  color: var(--text-secondary);
+  font-size: 0.73rem;
+  line-height: 1.4;
+}
+
+.selective-tools,
+.selection-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+}
+
+.selective-tools {
+  margin: 0.7rem 0;
+  color: var(--text-secondary);
+  font-size: 0.78rem;
+}
+
+.selective-warning {
+  margin: 0.7rem 0;
+}
+
+.selection-actions {
+  margin-top: 1rem;
+  padding-top: 1rem;
+  border-top: 1px solid var(--line);
+}
+
+.selection-save-status {
+  color: var(--text-secondary);
+  font-size: 0.78rem;
+}
+
 .tree-card {
   overflow: hidden;
   border: 1px solid var(--line);
@@ -739,6 +837,11 @@ code {
   height: 1rem;
   margin: 0;
   accent-color: var(--accent);
+}
+
+.folder-checkbox:disabled {
+  cursor: not-allowed;
+  opacity: 0.52;
 }
 
 .tree-row > svg {
@@ -1313,6 +1416,10 @@ code {
   }
 
   .usage-card {
+    grid-template-columns: 1fr;
+  }
+
+  .selective-mode-options {
     grid-template-columns: 1fr;
   }
 }

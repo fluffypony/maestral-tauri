@@ -2,14 +2,18 @@ import type {
   AppSnapshot,
   ConnectionState,
   Handshake,
+  SelectiveSyncMode,
   SyncEvent,
   SyncIssue,
 } from "./api/contracts";
 import type { DaemonApi, WritableProperty } from "./api/daemon";
 import {
+  canonicalSelectionPaths,
   createFolderNode,
   replaceNode,
+  selectionIsInherited,
   selectionState,
+  setPathSync,
   type FolderTreeNode,
 } from "./features/selective-sync";
 import {
@@ -55,6 +59,11 @@ interface UpdateState {
   message: string | null;
 }
 
+interface SelectiveSyncDraft {
+  mode: SelectiveSyncMode;
+  paths: string[];
+}
+
 export class MaestralApp {
   private readonly root: HTMLElement;
   private readonly api: DaemonApi;
@@ -73,6 +82,7 @@ export class MaestralApp {
   private folders: FolderTreeNode[] = [];
   private foldersLoading = false;
   private folderError = "";
+  private selectiveSyncDraft: SelectiveSyncDraft | null = null;
   private authCode = "";
   private authOpened = false;
   private allowPlaintextKeyring = false;
@@ -135,6 +145,7 @@ export class MaestralApp {
       await this.api.ensureRunning();
       this.handshakeInfo = await this.retryHandshake(generation);
       this.snapshot = await this.api.snapshot();
+      this.selectiveSyncDraft = null;
       this.knownIssues = new Set(allIssues(this.snapshot).map(issueIdentity));
       this.connection = "connected";
       this.selectedLocalPath ||= this.snapshot.dropbox_path;
@@ -487,8 +498,13 @@ export class MaestralApp {
   }
 
   private renderSelectiveSetupStep(): HTMLElement {
+    const hasChanges = this.hasSelectiveSyncChanges();
     const startButton = this.button(
-      this.busyAction === "start-sync" ? "Starting sync…" : "Start sync",
+      this.busyAction === "start-sync"
+        ? hasChanges
+          ? "Saving and starting…"
+          : "Starting sync…"
+        : "Start sync",
       "primary",
       () => void this.finishSetup(),
     );
@@ -501,8 +517,11 @@ export class MaestralApp {
       h("h1", { id: "setup-title", text: "Choose folders to sync" }),
       h("p", {
         className: "lead",
-        text: "Clear a folder to keep it in Dropbox without downloading it to this computer.",
+        text: "Choose a sync mode, then select the folders that you want on this computer.",
       }),
+      this.renderSelectiveModeControl(),
+      this.renderSelectiveTools(),
+      this.renderSelectiveWarning(),
       this.renderFolderTree(),
       h("footer", { className: "setup-actions" }, startButton),
     );
@@ -779,6 +798,19 @@ export class MaestralApp {
   }
 
   private renderSelectiveSync(): HTMLElement {
+    const hasChanges = this.hasSelectiveSyncChanges();
+    const apply = this.button(
+      this.busyAction === "selective-sync" ? "Applying…" : "Apply changes",
+      "primary",
+      () => void this.applySelectiveSync(),
+    );
+    apply.disabled = !hasChanges || this.busyAction !== null;
+    const discard = this.button("Discard", "secondary", () => {
+      this.selectiveSyncDraft = null;
+      this.render();
+    });
+    discard.disabled = !hasChanges || this.busyAction !== null;
+
     return h(
       "div",
       { className: "page" },
@@ -787,9 +819,12 @@ export class MaestralApp {
         "aside",
         { className: "info-panel" },
         h("p", {
-          text: "Changes apply at once. Clearing a folder removes its local copy but keeps it in Dropbox.",
+          text: "Maestral applies the mode and the full folder selection together. Files removed here stay in Dropbox.",
         }),
       ),
+      this.renderSelectiveModeControl(),
+      this.renderSelectiveTools(),
+      this.renderSelectiveWarning(),
       h(
         "section",
         { className: "tree-card", "aria-labelledby": "folders-title" },
@@ -800,6 +835,117 @@ export class MaestralApp {
           this.button("Reload", "quiet", () => void this.loadRootFolders(true), "refresh"),
         ),
         this.renderFolderTree(),
+      ),
+      h(
+        "footer",
+        { className: "selection-actions" },
+        h("p", {
+          className: "selection-save-status",
+          role: "status",
+          "aria-live": "polite",
+          text: hasChanges ? "You have unapplied selective-sync changes." : "Your selection is up to date.",
+        }),
+        h("div", { className: "button-group" }, discard, apply),
+      ),
+    );
+  }
+
+  private renderSelectiveModeControl(): HTMLElement {
+    const selection = this.currentSelectiveSync();
+    const options: Array<{
+      mode: SelectiveSyncMode;
+      title: string;
+      help: string;
+    }> = [
+      {
+        mode: "exclude",
+        title: "Sync everything except selected folders",
+        help: "Start with all folders on this computer. Clear folders that should stay online only.",
+      },
+      {
+        mode: "include",
+        title: "Sync selected folders only",
+        help: "Start with no local folders. Select only the folders that this computer needs.",
+      },
+    ];
+
+    return h(
+      "fieldset",
+      { className: "selective-mode-control" },
+      h("legend", { text: "Sync mode" }),
+      h(
+        "div",
+        { className: "selective-mode-options" },
+        ...options.map((option) =>
+          h(
+            "label",
+            { className: "selective-mode-option" },
+            h("input", {
+              type: "radio",
+              name: "selective-sync-mode",
+              value: option.mode,
+              checked: selection.mode === option.mode,
+              disabled: this.busyAction !== null,
+              onchange: (event: Event) => {
+                if (checked(event)) this.changeSelectiveMode(option.mode);
+              },
+            }),
+            h(
+              "span",
+              {},
+              h("span", { className: "selective-mode-title", text: option.title }),
+              h("span", { className: "selective-mode-help", text: option.help }),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  private renderSelectiveTools(): HTMLElement {
+    const selection = this.currentSelectiveSync();
+    const allPaths = selection.mode === "exclude" ? [] : ["/"];
+    const noPaths = selection.mode === "exclude" ? ["/"] : [];
+    const syncAll = this.button("Sync all", "quiet", () => {
+      this.setSelectiveSyncDraft(selection.mode, allPaths);
+    });
+    const syncNone = this.button("Sync none", "quiet", () => {
+      this.setSelectiveSyncDraft(selection.mode, noPaths);
+    });
+    syncAll.disabled = this.busyAction !== null || samePaths(selection.paths, allPaths);
+    syncNone.disabled = this.busyAction !== null || samePaths(selection.paths, noPaths);
+
+    return h(
+      "div",
+      { className: "selective-tools", "aria-label": "Folder selection shortcuts" },
+      h("p", {
+        text:
+          selection.mode === "exclude"
+            ? "Checked folders sync. Cleared folders stay in Dropbox."
+            : "Only checked folders sync to this computer.",
+      }),
+      h("div", { className: "button-group" }, syncAll, syncNone),
+    );
+  }
+
+  private renderSelectiveWarning(): HTMLElement | null {
+    const selection = this.currentSelectiveSync();
+    const syncsNone =
+      (selection.mode === "include" && selection.paths.length === 0) ||
+      (selection.mode === "exclude" && selection.paths.includes("/"));
+    if (!syncsNone) return null;
+
+    return h(
+      "aside",
+      { className: "warning-panel selective-warning", role: "status" },
+      icon("alert", 18),
+      h(
+        "div",
+        {},
+        h("h2", { text: "No folders are selected" }),
+        h("p", {
+          text: "Applying this choice removes managed Dropbox files from this computer. The files stay in Dropbox.",
+        }),
       ),
     );
   }
@@ -822,7 +968,15 @@ export class MaestralApp {
       );
     }
     if (this.folders.length === 0) {
-      return this.emptyState("folder", "No folders found", "Files in the Dropbox root will still sync.");
+      const selection = this.currentSelectiveSync();
+      const rootState = selectionState("/", selection.mode, selection.paths);
+      return this.emptyState(
+        "folder",
+        "No folders found",
+        rootState === "excluded"
+          ? "No Dropbox items are selected for this computer."
+          : "Files in the Dropbox root will still sync.",
+      );
     }
     return h(
       "div",
@@ -832,15 +986,21 @@ export class MaestralApp {
   }
 
   private renderFolderNode(node: FolderTreeNode, level: number): HTMLElement {
-    const snapshot = this.requireSnapshot();
-    const state = selectionState(node.path_lower, snapshot.excluded_items);
+    const selection = this.currentSelectiveSync();
+    const state = selectionState(node.path_lower, selection.mode, selection.paths);
+    const inherited = selectionIsInherited(node.path_lower, selection.paths);
+    const inheritedLabel =
+      state === "included"
+        ? `${node.name} syncs because its parent is selected`
+        : `${node.name} does not sync because its parent is selected`;
     const checkbox = h("input", {
       className: "folder-checkbox",
       type: "checkbox",
       checked: state !== "excluded",
       indeterminate: state === "mixed",
-      "aria-label": `Sync ${node.name}`,
-      onchange: () => void this.toggleFolder(node.path_lower, state),
+      disabled: inherited || this.busyAction !== null,
+      "aria-label": inherited ? inheritedLabel : `Sync ${node.name}`,
+      onchange: (event: Event) => this.toggleFolder(node.path_lower, checked(event)),
     });
     const expand = h(
       "button",
@@ -871,7 +1031,15 @@ export class MaestralApp {
         h("span", { className: "tree-name", text: node.name }),
         h("span", {
           className: `selection-label ${state}`,
-          text: state === "excluded" ? "Not synced" : state === "mixed" ? "Some folders" : "Synced",
+          text: inherited
+            ? state === "excluded"
+              ? "Not synced by parent"
+              : "Synced by parent"
+            : state === "excluded"
+              ? "Not synced"
+              : state === "mixed"
+                ? "Some items"
+                : "Synced",
         }),
       ),
     );
@@ -942,6 +1110,19 @@ export class MaestralApp {
               value === "active" ? snapshot.notification_snooze : Number(value),
               Number(value) > 0 ? "Notifications snoozed" : "Notifications resumed",
             ),
+        ),
+      ),
+      this.settingsGroup(
+        "Files",
+        this.selectSetting(
+          "Symbolic links",
+          "Dropbox cannot sync symbolic links. Choose whether Maestral reports or leaves them alone.",
+          snapshot.ignore_symlinks ? "ignore" : "issue",
+          [
+            ["issue", "Show a sync issue"],
+            ["ignore", "Leave them unchanged"],
+          ],
+          (value) => void this.changeSymlinkPolicy(value === "ignore"),
         ),
       ),
       this.settingsGroup(
@@ -1279,11 +1460,19 @@ export class MaestralApp {
   }
 
   private async finishSetup(): Promise<void> {
-    await this.perform("start-sync", async () => {
-      await this.api.startSync();
-      await this.refreshSnapshot();
-      this.showToast("Sync started", "success");
-    });
+    const draft = this.selectiveSyncDraft;
+    const started = await this.perform(
+      "start-sync",
+      async () => {
+        if (draft) await this.api.setSelectiveSync(draft.mode, draft.paths);
+        await this.api.startSync();
+      },
+      "Sync started",
+    );
+    if (started && this.selectiveSyncDraft === draft) {
+      this.selectiveSyncDraft = null;
+      this.render();
+    }
   }
 
   private async toggleSync(): Promise<void> {
@@ -1355,12 +1544,72 @@ export class MaestralApp {
     this.render();
   }
 
-  private async toggleFolder(path: string, state: ReturnType<typeof selectionState>): Promise<void> {
-    await this.perform("folder-selection", async () => {
-      if (state === "excluded") await this.api.include(path);
-      else await this.api.exclude(path);
-      await this.refreshSnapshot();
-    });
+  private currentSelectiveSync(): SelectiveSyncDraft {
+    if (this.selectiveSyncDraft) return this.selectiveSyncDraft;
+    const snapshot = this.requireSnapshot();
+    return {
+      mode: snapshot.selective_sync_mode,
+      paths: canonicalSelectionPaths(snapshot.selective_sync_paths),
+    };
+  }
+
+  private hasSelectiveSyncChanges(): boolean {
+    return this.selectiveSyncDraft !== null;
+  }
+
+  private setSelectiveSyncDraft(mode: SelectiveSyncMode, paths: readonly string[]): void {
+    const snapshot = this.requireSnapshot();
+    const canonical = canonicalSelectionPaths(paths);
+    this.selectiveSyncDraft =
+      mode === snapshot.selective_sync_mode && samePaths(canonical, snapshot.selective_sync_paths)
+        ? null
+        : { mode, paths: canonical };
+    this.render();
+  }
+
+  private changeSelectiveMode(mode: SelectiveSyncMode): void {
+    const snapshot = this.requireSnapshot();
+    if (mode === this.currentSelectiveSync().mode) return;
+    this.setSelectiveSyncDraft(
+      mode,
+      mode === snapshot.selective_sync_mode ? snapshot.selective_sync_paths : [],
+    );
+    this.root
+      .querySelector<HTMLInputElement>(
+        `input[name="selective-sync-mode"][value="${mode}"]`,
+      )
+      ?.focus();
+  }
+
+  private toggleFolder(path: string, shouldSync: boolean): void {
+    const selection = this.currentSelectiveSync();
+    if (selectionIsInherited(path, selection.paths)) return;
+    this.setSelectiveSyncDraft(
+      selection.mode,
+      setPathSync(selection.mode, selection.paths, path, shouldSync),
+    );
+  }
+
+  private async applySelectiveSync(): Promise<void> {
+    const draft = this.selectiveSyncDraft;
+    if (!draft) return;
+    const applied = await this.perform(
+      "selective-sync",
+      () => this.api.setSelectiveSync(draft.mode, draft.paths),
+      "Selective sync updated",
+    );
+    if (applied && this.selectiveSyncDraft === draft) {
+      this.selectiveSyncDraft = null;
+      this.render();
+    }
+  }
+
+  private async changeSymlinkPolicy(ignore: boolean): Promise<void> {
+    await this.setDaemonProperty(
+      "ignore_symlinks",
+      ignore,
+      ignore ? "Symbolic links will stay unchanged" : "Symbolic links will show a sync issue",
+    );
   }
 
   private async changeAutostart(enabled: boolean): Promise<void> {
@@ -1457,6 +1706,7 @@ export class MaestralApp {
       this.authCode = "";
       this.authOpened = false;
       this.folders = [];
+      this.selectiveSyncDraft = null;
       await this.refreshSnapshot();
       if (!relink) this.showToast("Dropbox account unlinked", "success");
     });
@@ -1512,16 +1762,18 @@ export class MaestralApp {
       .catch(() => undefined);
   }
 
-  private async perform(action: string, task: () => Promise<void>, success?: string): Promise<void> {
-    if (this.busyAction) return;
+  private async perform(action: string, task: () => Promise<void>, success?: string): Promise<boolean> {
+    if (this.busyAction) return false;
     this.busyAction = action;
     this.render();
     try {
       await task();
       if (success) this.showToast(success, "success");
       await this.refreshSnapshot();
+      return true;
     } catch (error) {
       this.showToast(errorMessage(error), "error");
+      return false;
     } finally {
       this.busyAction = null;
       this.render();
@@ -1606,6 +1858,15 @@ function inputValue(event: Event): string {
 
 function checked(event: Event): boolean {
   return (event.currentTarget as HTMLInputElement).checked;
+}
+
+function samePaths(left: readonly string[], right: readonly string[]): boolean {
+  const leftCanonical = canonicalSelectionPaths(left);
+  const rightCanonical = canonicalSelectionPaths(right);
+  return (
+    leftCanonical.length === rightCanonical.length &&
+    leftCanonical.every((path, index) => path === rightCanonical[index])
+  );
 }
 
 function initials(value: string): string {

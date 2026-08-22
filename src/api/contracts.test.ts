@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { parseHandshake, parseRemoteFolders, parseSnapshot, parseSyncEventPage } from "./contracts";
+import {
+  parseHandshake,
+  parseRemoteFolders,
+  parseSelectiveSyncStatus,
+  parseSnapshot,
+  parseSyncEventPage,
+} from "./contracts";
 
 const requiredMethods = [
   "get_app_snapshot",
@@ -9,19 +15,21 @@ const requiredMethods = [
   "link",
   "create_dropbox_directory",
   "list_folder",
-  "exclude_items",
-  "include_items",
+  "set_selective_sync",
+  "selective_sync_status",
   "start_sync",
   "stop_sync",
   "unlink",
   "clear_fatal_errors",
   "shutdown_daemon",
 ];
+const requiredReads = ["selective_sync_mode", "selective_sync_paths", "ignore_symlinks"];
 const requiredWrites = [
   "notification_snooze",
   "notification_level",
   "bandwidth_limit_down",
   "bandwidth_limit_up",
+  "ignore_symlinks",
 ];
 
 function handshake(overrides: Record<string, unknown> = {}): Record<string, unknown> {
@@ -29,7 +37,7 @@ function handshake(overrides: Record<string, unknown> = {}): Record<string, unkn
     protocol_version: 1,
     daemon_version: "1.9.7.dev0",
     methods: requiredMethods,
-    properties: { read: [], write: requiredWrites },
+    properties: { read: requiredReads, write: requiredWrites },
     ...overrides,
   };
 }
@@ -51,8 +59,49 @@ describe("daemon contracts", () => {
       /get_app_snapshot/,
     );
     expect(() =>
-      parseHandshake(handshake({ properties: { read: [], write: requiredWrites.slice(1) } })),
+      parseHandshake(
+        handshake({ properties: { read: requiredReads, write: requiredWrites.slice(1) } }),
+      ),
     ).toThrow(/notification_snooze/);
+    expect(() =>
+      parseHandshake(
+        handshake({ properties: { read: requiredReads.slice(1), write: requiredWrites } }),
+      ),
+    ).toThrow(/selective_sync_mode/);
+  });
+
+  it.each(["set_selective_sync", "selective_sync_status"])(
+    "requires the %s method",
+    (missing) => {
+      expect(() =>
+        parseHandshake(
+          handshake({ methods: requiredMethods.filter((method) => method !== missing) }),
+        ),
+      ).toThrow(new RegExp(missing));
+    },
+  );
+
+  it("requires the symlink policy capabilities", () => {
+    expect(() =>
+      parseHandshake(
+        handshake({
+          properties: {
+            read: requiredReads.filter((property) => property !== "ignore_symlinks"),
+            write: requiredWrites,
+          },
+        }),
+      ),
+    ).toThrow(/ignore_symlinks/);
+    expect(() =>
+      parseHandshake(
+        handshake({
+          properties: {
+            read: requiredReads,
+            write: requiredWrites.filter((property) => property !== "ignore_symlinks"),
+          },
+        }),
+      ),
+    ).toThrow(/ignore_symlinks/);
   });
 
   it("derives the setup phase and normalises tagged enums", () => {
@@ -69,10 +118,12 @@ describe("daemon contracts", () => {
         fields: { display_name: "Avery Morgan", email: "avery@example.com" },
       },
       space_usage: { used: 25, allocated: 100 },
-      excluded_items: {
+      selective_sync_mode: "include",
+      selective_sync_paths: {
         __maestral_type__: "set",
         items: ["/Archive", "/Photos/Raw"],
       },
+      ignore_symlinks: true,
       activity: [
         {
           __maestral_type__: "model",
@@ -96,7 +147,9 @@ describe("daemon contracts", () => {
     expect(snapshot.setup_phase).toBe("selective_sync");
     expect(snapshot.activity[0]?.direction).toBe("up");
     expect(snapshot.activity[0]?.status).toBe("done");
-    expect(snapshot.excluded_items).toEqual(["/Archive", "/Photos/Raw"]);
+    expect(snapshot.selective_sync_mode).toBe("include");
+    expect(snapshot.selective_sync_paths).toEqual(["/Archive", "/Photos/Raw"]);
+    expect(snapshot.ignore_symlinks).toBe(true);
     expect(snapshot.account?.email).toBe("avery@example.com");
     expect(snapshot.space_usage).toEqual({ used: 25, allocated: 100 });
     expect(snapshot.sync_errors[0]).toMatchObject({
@@ -108,9 +161,16 @@ describe("daemon contracts", () => {
 
   it.each(["set", "tuple", "frozenset"])("unwraps a tagged %s collection", (tag) => {
     const snapshot = parseSnapshot({
-      excluded_items: { __maestral_type__: tag, items: ["/Archive"] },
+      selective_sync_mode: "exclude",
+      selective_sync_paths: { __maestral_type__: tag, items: ["/Archive"] },
     });
-    expect(snapshot.excluded_items).toEqual(["/Archive"]);
+    expect(snapshot.selective_sync_paths).toEqual(["/Archive"]);
+  });
+
+  it("rejects unknown selective-sync values", () => {
+    expect(() => parseSnapshot({ selective_sync_mode: "legacy" })).toThrow(/mode/);
+    expect(() => parseSelectiveSyncStatus("mixed")).toThrow(/status/);
+    expect(parseSelectiveSyncStatus("partially included")).toBe("partially included");
   });
 
   it("keeps only folders from list_folder", () => {

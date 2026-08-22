@@ -9,8 +9,8 @@ const REQUIRED_METHODS = [
   "link",
   "create_dropbox_directory",
   "list_folder",
-  "exclude_items",
-  "include_items",
+  "set_selective_sync",
+  "selective_sync_status",
   "start_sync",
   "stop_sync",
   "unlink",
@@ -18,16 +18,25 @@ const REQUIRED_METHODS = [
   "shutdown_daemon",
 ] as const;
 
+const REQUIRED_READABLE_PROPERTIES = [
+  "selective_sync_mode",
+  "selective_sync_paths",
+  "ignore_symlinks",
+] as const;
+
 const REQUIRED_WRITABLE_PROPERTIES = [
   "notification_snooze",
   "notification_level",
   "bandwidth_limit_down",
   "bandwidth_limit_up",
+  "ignore_symlinks",
 ] as const;
 
 export type ConnectionState = "connecting" | "connected" | "disconnected";
 export type SetupPhase = "link" | "folder" | "selective_sync" | "complete";
 export type SyncDirection = "up" | "down";
+export type SelectiveSyncMode = "exclude" | "include";
+export type SelectiveSyncStatus = "included" | "partially included" | "excluded";
 
 export interface Handshake {
   protocol_version: typeof RPC_PROTOCOL_VERSION;
@@ -84,7 +93,9 @@ export interface AppSnapshot {
   account: AccountSummary | null;
   space_usage: SpaceUsage | null;
   dropbox_path: string;
-  excluded_items: string[];
+  selective_sync_mode: SelectiveSyncMode;
+  selective_sync_paths: string[];
+  ignore_symlinks: boolean;
   notification_snooze: number;
   notification_level: number;
   bandwidth_limit_down: number;
@@ -199,6 +210,7 @@ export function parseHandshake(value: unknown): Handshake {
     );
   }
   requireCapabilities(methods, REQUIRED_METHODS, "methods");
+  requireCapabilities(readable, REQUIRED_READABLE_PROPERTIES, "readable properties");
   requireCapabilities(writable, REQUIRED_WRITABLE_PROPERTIES, "writable properties");
 
   return {
@@ -210,6 +222,18 @@ export function parseHandshake(value: unknown): Handshake {
       write: writable,
     },
   };
+}
+
+function selectiveSyncMode(value: unknown): SelectiveSyncMode {
+  if (value === "exclude" || value === "include") return value;
+  throw new TypeError("The selective-sync mode is not valid");
+}
+
+export function parseSelectiveSyncStatus(value: unknown): SelectiveSyncStatus {
+  if (value === "included" || value === "partially included" || value === "excluded") {
+    return value;
+  }
+  throw new TypeError("The selective-sync status is not valid");
 }
 
 function isMinimumVersion(actual: string, minimum: string): boolean {
@@ -302,9 +326,11 @@ export function parseSnapshot(value: unknown): AppSnapshot {
         }
       : null,
     dropbox_path: string(raw.dropbox_path),
-    excluded_items: array(raw.excluded_items).filter(
+    selective_sync_mode: selectiveSyncMode(raw.selective_sync_mode),
+    selective_sync_paths: array(raw.selective_sync_paths).filter(
       (item): item is string => typeof item === "string",
     ),
+    ignore_symlinks: boolean(raw.ignore_symlinks),
     notification_snooze: number(raw.notification_snooze),
     notification_level: number(raw.notification_level, 15),
     bandwidth_limit_down: number(raw.bandwidth_limit_down),

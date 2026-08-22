@@ -2,11 +2,14 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 import {
   parseHandshake,
   parseRemoteFolders,
+  parseSelectiveSyncStatus,
   parseSnapshot,
   parseSyncEventPage,
   type AppSnapshot,
   type Handshake,
   type RemoteFolder,
+  type SelectiveSyncMode,
+  type SelectiveSyncStatus,
   type SyncEventPage,
   type TrayUpdate,
 } from "./contracts";
@@ -22,8 +25,8 @@ export interface DaemonApi {
   link(code: string, allowPlaintextKeyring: boolean): Promise<number>;
   createDropboxDirectory(path: string): Promise<void>;
   listFolders(path: string): Promise<RemoteFolder[]>;
-  exclude(path: string): Promise<void>;
-  include(path: string): Promise<void>;
+  setSelectiveSync(mode: SelectiveSyncMode, paths: readonly string[]): Promise<void>;
+  selectiveSyncStatus(path: string): Promise<SelectiveSyncStatus>;
   startSync(): Promise<void>;
   stopSync(): Promise<void>;
   unlink(): Promise<void>;
@@ -36,7 +39,8 @@ export type WritableProperty =
   | "notification_snooze"
   | "notification_level"
   | "bandwidth_limit_down"
-  | "bandwidth_limit_up";
+  | "bandwidth_limit_up"
+  | "ignore_symlinks";
 
 export class TauriDaemonApi implements DaemonApi {
   public readonly configName: string;
@@ -95,12 +99,17 @@ export class TauriDaemonApi implements DaemonApi {
     );
   }
 
-  public async exclude(path: string): Promise<void> {
-    await this.call("exclude_items", [path]);
+  public async setSelectiveSync(
+    mode: SelectiveSyncMode,
+    paths: readonly string[],
+  ): Promise<void> {
+    await this.call("set_selective_sync", { mode, dbx_paths: [...paths] });
   }
 
-  public async include(path: string): Promise<void> {
-    await this.call("include_items", [path]);
+  public async selectiveSyncStatus(path: string): Promise<SelectiveSyncStatus> {
+    return parseSelectiveSyncStatus(
+      await this.call("selective_sync_status", { dbx_path: path }),
+    );
   }
 
   public async startSync(): Promise<void> {

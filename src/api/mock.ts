@@ -2,6 +2,8 @@ import type {
   AppSnapshot,
   Handshake,
   RemoteFolder,
+  SelectiveSyncMode,
+  SelectiveSyncStatus,
   SyncEventPage,
   TrayUpdate,
 } from "./contracts";
@@ -26,7 +28,9 @@ export class MockDaemonApi implements DaemonApi {
     account: { display_name: "Avery Morgan", email: "avery@example.com" },
     space_usage: { used: 8_420_000_000, allocated: 20_000_000_000 },
     dropbox_path: "/Users/avery/Dropbox (Maestral)",
-    excluded_items: ["/photos/raw", "/archive"],
+    selective_sync_mode: "exclude",
+    selective_sync_paths: ["/photos/raw", "/archive"],
+    ignore_symlinks: false,
     notification_snooze: 0,
     notification_level: 15,
     bandwidth_limit_down: 0,
@@ -115,8 +119,8 @@ export class MockDaemonApi implements DaemonApi {
         "link",
         "create_dropbox_directory",
         "list_folder",
-        "exclude_items",
-        "include_items",
+        "set_selective_sync",
+        "selective_sync_status",
         "start_sync",
         "stop_sync",
         "unlink",
@@ -124,12 +128,13 @@ export class MockDaemonApi implements DaemonApi {
         "shutdown_daemon",
       ],
       properties: {
-        read: [],
+        read: ["selective_sync_mode", "selective_sync_paths", "ignore_symlinks"],
         write: [
           "notification_level",
           "notification_snooze",
           "bandwidth_limit_down",
           "bandwidth_limit_up",
+          "ignore_symlinks",
         ],
       },
     };
@@ -182,15 +187,27 @@ export class MockDaemonApi implements DaemonApi {
     }));
   }
 
-  public async exclude(path: string): Promise<void> {
-    this.data.excluded_items = [...new Set([...this.data.excluded_items, path.toLowerCase()])];
+  public async setSelectiveSync(
+    mode: SelectiveSyncMode,
+    paths: readonly string[],
+  ): Promise<void> {
+    this.data.selective_sync_mode = mode;
+    this.data.selective_sync_paths = canonicalMockPaths(paths);
   }
 
-  public async include(path: string): Promise<void> {
+  public async selectiveSyncStatus(path: string): Promise<SelectiveSyncStatus> {
     const target = path.toLowerCase();
-    this.data.excluded_items = this.data.excluded_items.filter(
-      (item) => item !== target && !item.startsWith(`${target}/`),
+    const selected = this.data.selective_sync_paths;
+    const selectedByAncestor = selected.some(
+      (item) => item === target || isMockChild(target, item),
     );
+    const selectedDescendant = selected.some((item) => isMockChild(item, target));
+    if (this.data.selective_sync_mode === "include") {
+      if (selectedByAncestor) return "included";
+      return selectedDescendant ? "partially included" : "excluded";
+    }
+    if (selectedByAncestor) return "excluded";
+    return selectedDescendant ? "partially included" : "included";
   }
 
   public async startSync(): Promise<void> {
@@ -215,6 +232,10 @@ export class MockDaemonApi implements DaemonApi {
   }
 
   public async setProperty(name: WritableProperty, value: unknown): Promise<void> {
+    if (name === "ignore_symlinks") {
+      if (typeof value === "boolean") this.data.ignore_symlinks = value;
+      return;
+    }
     if (typeof value !== "number") return;
     Object.assign(this.data, { [name]: value });
   }
@@ -228,4 +249,16 @@ export class MockDaemonApi implements DaemonApi {
 
 function sleep(milliseconds: number): Promise<void> {
   return new Promise((resolve) => window.setTimeout(resolve, milliseconds));
+}
+
+function canonicalMockPaths(paths: readonly string[]): string[] {
+  const unique = [...new Set(paths.map((path) => path.toLowerCase().replace(/\/+$/, "") || "/"))]
+    .sort();
+  return unique.filter(
+    (path, index) => !unique.some((item, other) => other !== index && isMockChild(path, item)),
+  );
+}
+
+function isMockChild(path: string, parent: string): boolean {
+  return parent === "/" ? path !== "/" && path.startsWith("/") : path.startsWith(`${parent}/`);
 }

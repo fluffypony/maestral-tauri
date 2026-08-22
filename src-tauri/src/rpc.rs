@@ -103,8 +103,8 @@ fn validate_method(method: &str) -> Result<(), RpcClientError> {
         "list_folder",
         "start_sync",
         "stop_sync",
-        "exclude_items",
-        "include_items",
+        "set_selective_sync",
+        "selective_sync_status",
         "clear_fatal_errors",
         "shutdown_daemon",
     ];
@@ -117,10 +117,16 @@ fn validate_method(method: &str) -> Result<(), RpcClientError> {
 }
 
 fn validate_params(method: &str, params: Option<&Value>) -> Result<(), RpcClientError> {
-    if method != "rpc.set" {
-        return Ok(());
+    match method {
+        "rpc.set" => validate_property_write(params),
+        "set_selective_sync" => validate_selective_sync(params),
+        "selective_sync_status" => validate_selective_sync_status(params),
+        _ => Ok(()),
     }
+}
 
+fn validate_property_write(params: Option<&Value>) -> Result<(), RpcClientError> {
+    let method = "rpc.set";
     let values = params
         .and_then(Value::as_object)
         .ok_or_else(|| RpcClientError::InvalidParams(method.to_owned()))?;
@@ -128,16 +134,16 @@ fn validate_params(method: &str, params: Option<&Value>) -> Result<(), RpcClient
         .get("name")
         .and_then(Value::as_str)
         .ok_or_else(|| RpcClientError::InvalidParams(method.to_owned()))?;
-    let number = values
-        .get("value")
-        .and_then(Value::as_f64)
-        .filter(|value| value.is_finite() && *value >= 0.0)
-        .ok_or_else(|| RpcClientError::InvalidParams(method.to_owned()))?;
-
     let valid = match name {
-        "notification_level" => [15.0, 30.0, 40.0, 100.0].contains(&number),
-        "notification_snooze" => number <= 10_080.0,
-        "bandwidth_limit_down" | "bandwidth_limit_up" => true,
+        "ignore_symlinks" => values.get("value").and_then(Value::as_bool).is_some(),
+        "notification_level" => valid_non_negative_number(values.get("value"))
+            .is_some_and(|number| [15.0, 30.0, 40.0, 100.0].contains(&number)),
+        "notification_snooze" => {
+            valid_non_negative_number(values.get("value")).is_some_and(|number| number <= 10_080.0)
+        }
+        "bandwidth_limit_down" | "bandwidth_limit_up" => {
+            valid_non_negative_number(values.get("value")).is_some()
+        }
         _ => false,
     };
     if valid {
@@ -145,6 +151,70 @@ fn validate_params(method: &str, params: Option<&Value>) -> Result<(), RpcClient
     } else {
         Err(RpcClientError::InvalidParams(method.to_owned()))
     }
+}
+
+fn valid_non_negative_number(value: Option<&Value>) -> Option<f64> {
+    value
+        .and_then(Value::as_f64)
+        .filter(|number| number.is_finite() && *number >= 0.0)
+}
+
+fn validate_selective_sync(params: Option<&Value>) -> Result<(), RpcClientError> {
+    let method = "set_selective_sync";
+    let values = params
+        .and_then(Value::as_object)
+        .filter(|values| values.len() == 2)
+        .ok_or_else(|| RpcClientError::InvalidParams(method.to_owned()))?;
+    let valid_mode = matches!(
+        values.get("mode").and_then(Value::as_str),
+        Some("exclude" | "include")
+    );
+    let valid_paths = values
+        .get("dbx_paths")
+        .and_then(Value::as_array)
+        .filter(|paths| paths.len() <= 100_000)
+        .is_some_and(|paths| {
+            paths
+                .iter()
+                .all(|path| path.as_str().is_some_and(valid_dropbox_path))
+        });
+    if valid_mode && valid_paths {
+        Ok(())
+    } else {
+        Err(RpcClientError::InvalidParams(method.to_owned()))
+    }
+}
+
+fn validate_selective_sync_status(params: Option<&Value>) -> Result<(), RpcClientError> {
+    let method = "selective_sync_status";
+    let valid = params
+        .and_then(Value::as_object)
+        .filter(|values| values.len() == 1)
+        .and_then(|values| values.get("dbx_path"))
+        .and_then(Value::as_str)
+        .is_some_and(valid_dropbox_path);
+    if valid {
+        Ok(())
+    } else {
+        Err(RpcClientError::InvalidParams(method.to_owned()))
+    }
+}
+
+fn valid_dropbox_path(path: &str) -> bool {
+    if path == "/" {
+        return true;
+    }
+    if path.len() > 4096
+        || !path.starts_with('/')
+        || path.ends_with('/')
+        || path.contains('\\')
+        || path.chars().any(char::is_control)
+    {
+        return false;
+    }
+    path[1..]
+        .split('/')
+        .all(|part| !part.is_empty() && part != "." && part != "..")
 }
 
 pub async fn call(
@@ -367,6 +437,59 @@ mod tests {
             validate_params(
                 "rpc.set",
                 Some(&serde_json::json!({ "name": "bandwidth_limit_up", "value": -1 })),
+            )
+            .is_err()
+        );
+        assert!(
+            validate_params(
+                "rpc.set",
+                Some(&serde_json::json!({ "name": "ignore_symlinks", "value": true })),
+            )
+            .is_ok()
+        );
+        assert!(
+            validate_params(
+                "rpc.set",
+                Some(&serde_json::json!({ "name": "ignore_symlinks", "value": 1 })),
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn validates_atomic_selective_sync_calls() {
+        assert!(validate_method("set_selective_sync").is_ok());
+        assert!(validate_method("selective_sync_status").is_ok());
+        assert!(validate_method("exclude_items").is_err());
+        assert!(validate_method("include_items").is_err());
+        assert!(
+            validate_params(
+                "set_selective_sync",
+                Some(&serde_json::json!({
+                    "mode": "include",
+                    "dbx_paths": ["/Projects/App", "/Notes"]
+                })),
+            )
+            .is_ok()
+        );
+        for params in [
+            serde_json::json!({ "mode": "legacy", "dbx_paths": [] }),
+            serde_json::json!({ "mode": "exclude", "dbx_paths": ["../escape"] }),
+            serde_json::json!({ "mode": "exclude", "dbx_paths": ["/safe/../escape"] }),
+        ] {
+            assert!(validate_params("set_selective_sync", Some(&params)).is_err());
+        }
+        assert!(
+            validate_params(
+                "selective_sync_status",
+                Some(&serde_json::json!({ "dbx_path": "/Projects" })),
+            )
+            .is_ok()
+        );
+        assert!(
+            validate_params(
+                "selective_sync_status",
+                Some(&serde_json::json!({ "dbx_path": "/Projects//App" })),
             )
             .is_err()
         );
