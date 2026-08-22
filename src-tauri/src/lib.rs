@@ -33,6 +33,7 @@ pub fn run() {
         .plugin(tauri_plugin_process::init())
         .plugin(updater.build())
         .manage(sidecar::SidecarState::default())
+        .manage(tray::TrayState::default())
         .setup(|app| {
             tray::setup(app)?;
             migrations::remove_stale_launch_agents(app.handle());

@@ -86,6 +86,7 @@ export function buildSidecar(options = {}) {
     "install",
     "--disable-pip-version-check",
     "--upgrade",
+    "--force-reinstall",
     `pyinstaller==${pyinstallerVersion}`,
     source,
   ]);

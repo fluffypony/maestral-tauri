@@ -1,11 +1,46 @@
 use serde::Deserialize;
+use std::sync::Mutex;
+use std::time::Duration;
 use tauri::menu::{Menu, MenuBuilder, MenuItem};
 use tauri::tray::TrayIconBuilder;
 use tauri::{App, AppHandle, Emitter, Manager, Wry};
+use tokio::time::timeout;
+
+use crate::rpc;
+
+pub struct TrayState {
+    config_name: Mutex<String>,
+}
+
+impl Default for TrayState {
+    fn default() -> Self {
+        Self {
+            config_name: Mutex::new("maestral".to_owned()),
+        }
+    }
+}
+
+impl TrayState {
+    fn config_name(&self) -> String {
+        self.config_name
+            .lock()
+            .map(|name| name.clone())
+            .unwrap_or_else(|_| "maestral".to_owned())
+    }
+
+    fn set_config_name(&self, config_name: &str) -> Result<(), String> {
+        *self
+            .config_name
+            .lock()
+            .map_err(|_| "The tray state is not available".to_owned())? = config_name.to_owned();
+        Ok(())
+    }
+}
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TrayUpdate {
+    config_name: String,
     status: String,
     account: Option<String>,
     usage: Option<String>,
@@ -18,6 +53,7 @@ pub struct TrayUpdate {
 
 pub fn setup(app: &mut App) -> tauri::Result<()> {
     let update = TrayUpdate {
+        config_name: "maestral".to_owned(),
         status: "Connecting…".to_owned(),
         account: None,
         usage: None,
@@ -149,11 +185,24 @@ fn clean_label(value: &str) -> String {
 fn handle_menu_event(app: &AppHandle, event: tauri::menu::MenuEvent) {
     match event.id().as_ref() {
         "show" => show_main_window(app),
-        "quit" => app.exit(0),
+        "quit" => quit(app),
         action => {
             let _ = app.emit("tray-action", action);
         }
     }
+}
+
+fn quit(app: &AppHandle) {
+    let app = app.clone();
+    let config_name = app.state::<TrayState>().config_name();
+    tauri::async_runtime::spawn(async move {
+        let _ = timeout(
+            Duration::from_secs(5),
+            rpc::call(&config_name, "shutdown_daemon", None),
+        )
+        .await;
+        app.exit(0);
+    });
 }
 
 pub fn show_main_window(app: &AppHandle) {
@@ -166,6 +215,9 @@ pub fn show_main_window(app: &AppHandle) {
 
 #[tauri::command]
 pub fn update_tray(app: AppHandle, update: TrayUpdate) -> Result<(), String> {
+    rpc::validate_config_name(&update.config_name).map_err(|error| error.to_string())?;
+    app.state::<TrayState>()
+        .set_config_name(&update.config_name)?;
     let tray = app
         .tray_by_id("maestral")
         .ok_or_else(|| "The Maestral tray icon is not available".to_owned())?;
@@ -187,5 +239,13 @@ mod tests {
     fn cleans_untrusted_menu_labels() {
         assert_eq!(clean_label("one\ntwo\rthree"), "one two three");
         assert_eq!(clean_label(&"x".repeat(120)).chars().count(), 100);
+    }
+
+    #[test]
+    fn remembers_the_config_to_stop_on_quit() {
+        let state = TrayState::default();
+        assert_eq!(state.config_name(), "maestral");
+        state.set_config_name("work").unwrap();
+        assert_eq!(state.config_name(), "work");
     }
 }

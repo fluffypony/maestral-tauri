@@ -31,7 +31,8 @@ if (!["darwin", "linux", "win32"].includes(process.platform)) {
 
 const sidecar = buildSidecar({ target });
 await stageSidecar(sidecar.executable, sidecar.target);
-const result = spawnSync("pnpm", ["tauri", "build", ...process.argv.slice(2)], {
+const pnpm = process.platform === "win32" ? "pnpm.cmd" : "pnpm";
+const result = spawnSync(pnpm, ["tauri", "build", ...process.argv.slice(2)], {
   env: process.env,
   stdio: "inherit",
 });

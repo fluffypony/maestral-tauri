@@ -1,4 +1,29 @@
 export const RPC_PROTOCOL_VERSION = 1 as const;
+export const MINIMUM_DAEMON_VERSION = "1.9.7";
+
+const REQUIRED_METHODS = [
+  "get_app_snapshot",
+  "wait_for_sync_events",
+  "status_change_longpoll",
+  "get_auth_url",
+  "link",
+  "create_dropbox_directory",
+  "list_folder",
+  "exclude_items",
+  "include_items",
+  "start_sync",
+  "stop_sync",
+  "unlink",
+  "clear_fatal_errors",
+  "shutdown_daemon",
+] as const;
+
+const REQUIRED_WRITABLE_PROPERTIES = [
+  "notification_snooze",
+  "notification_level",
+  "bandwidth_limit_down",
+  "bandwidth_limit_up",
+] as const;
 
 export type ConnectionState = "connecting" | "connected" | "disconnected";
 export type SetupPhase = "link" | "folder" | "selective_sync" | "complete";
@@ -83,6 +108,7 @@ export interface RemoteFolder {
 }
 
 export interface TrayUpdate {
+  configName: string;
   status: string;
   account: string | null;
   usage: string | null;
@@ -159,15 +185,54 @@ export function parseHandshake(value: unknown): Handshake {
   }
 
   const properties = object(raw.properties ?? {}, "Handshake properties");
+  const daemonVersion = string(raw.daemon_version);
+  const methods = array(raw.methods).filter((item): item is string => typeof item === "string");
+  const readable = array(properties.read).filter(
+    (item): item is string => typeof item === "string",
+  );
+  const writable = array(properties.write).filter(
+    (item): item is string => typeof item === "string",
+  );
+  if (!isMinimumVersion(daemonVersion, MINIMUM_DAEMON_VERSION)) {
+    throw new TypeError(
+      `This app needs Maestral ${MINIMUM_DAEMON_VERSION} or newer, but the daemon reported ${daemonVersion || "no version"}`,
+    );
+  }
+  requireCapabilities(methods, REQUIRED_METHODS, "methods");
+  requireCapabilities(writable, REQUIRED_WRITABLE_PROPERTIES, "writable properties");
+
   return {
     protocol_version: RPC_PROTOCOL_VERSION,
-    daemon_version: string(raw.daemon_version),
-    methods: array(raw.methods).filter((item): item is string => typeof item === "string"),
+    daemon_version: daemonVersion,
+    methods,
     properties: {
-      read: array(properties.read).filter((item): item is string => typeof item === "string"),
-      write: array(properties.write).filter((item): item is string => typeof item === "string"),
+      read: readable,
+      write: writable,
     },
   };
+}
+
+function isMinimumVersion(actual: string, minimum: string): boolean {
+  const actualParts = /^([0-9]+)\.([0-9]+)\.([0-9]+)/.exec(actual);
+  const minimumParts = /^([0-9]+)\.([0-9]+)\.([0-9]+)/.exec(minimum);
+  if (!actualParts || !minimumParts) return false;
+  for (let index = 1; index <= 3; index += 1) {
+    const difference = Number(actualParts[index]) - Number(minimumParts[index]);
+    if (difference !== 0) return difference > 0;
+  }
+  return true;
+}
+
+function requireCapabilities(
+  actual: string[],
+  required: readonly string[],
+  label: string,
+): void {
+  const available = new Set(actual);
+  const missing = required.filter((name) => !available.has(name));
+  if (missing.length > 0) {
+    throw new TypeError(`The daemon is missing required ${label}: ${missing.join(", ")}`);
+  }
 }
 
 export function parseSyncEvent(value: unknown): SyncEvent {

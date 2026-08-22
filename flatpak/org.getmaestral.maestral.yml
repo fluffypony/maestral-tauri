@@ -1,4 +1,4 @@
-app-id: org.getmaestral.Maestral
+app-id: org.getmaestral.maestral
 runtime: org.gnome.Platform
 runtime-version: "50"
 sdk: org.gnome.Sdk
@@ -11,6 +11,7 @@ finish-args:
   - --socket=fallback-x11
   - --device=dri
   - --filesystem=home
+  - --filesystem=xdg-run/tray-icon:create
   - --talk-name=org.freedesktop.Notifications
   - --talk-name=org.freedesktop.secrets
   - --talk-name=org.kde.StatusNotifierWatcher
@@ -25,18 +26,17 @@ modules:
       - mkdir deb-root
       - tar -xf data.tar.* -C deb-root
       - install -Dm755 deb-root/usr/bin/maestral /app/bin/maestral
-      - mkdir -p /app/lib/Maestral
-      - cp -a deb-root/usr/lib/Maestral/. /app/lib/Maestral/
-      - install -Dm644 org.getmaestral.Maestral.desktop /app/share/applications/org.getmaestral.Maestral.desktop
-      - install -Dm644 org.getmaestral.Maestral.metainfo.xml /app/share/metainfo/org.getmaestral.Maestral.metainfo.xml
-      - install -Dm644 app-icon.svg /app/share/icons/hicolor/scalable/apps/org.getmaestral.Maestral.svg
+      - install -Dm755 deb-root/usr/bin/maestral-ng /app/bin/maestral-ng
+      - install -Dm644 org.getmaestral.maestral.desktop /app/share/applications/org.getmaestral.maestral.desktop
+      - install -Dm644 org.getmaestral.maestral.metainfo.xml /app/share/metainfo/org.getmaestral.maestral.metainfo.xml
+      - install -Dm644 app-icon.svg /app/share/icons/hicolor/scalable/apps/org.getmaestral.maestral.svg
     sources:
       - type: file
         path: maestral.deb
       - type: file
-        path: org.getmaestral.Maestral.desktop
+        path: org.getmaestral.maestral.desktop
       - type: file
-        path: org.getmaestral.Maestral.metainfo.xml
+        path: org.getmaestral.maestral.metainfo.xml
       - type: file
         path: ../src-tauri/icons/app-icon.svg
         dest-filename: app-icon.svg

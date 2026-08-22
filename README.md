@@ -48,14 +48,13 @@ Set `MAESTRAL_SOURCE` when the checkout is elsewhere. Set `MAESTRAL_PYTHON` to s
 
 PyInstaller cannot cross-compile. Run the build on macOS, Linux, or Windows for that operating system. `MAESTRAL_TARGET_TRIPLE` selects the target suffix. A universal macOS build also needs a universal Python interpreter and universal dependency wheels.
 
-Build an unsigned local macOS app with the real sidecar:
+Build unsigned local packages with the real sidecar:
 
 ```sh
 pnpm bundle:local
-open src-tauri/target/release/bundle/macos/Maestral.app
 ```
 
-The local command disables updater artefacts and code signing. It does not need release secrets.
+The command makes a macOS app bundle, Linux deb, RPM, and AppImage packages, or Windows installers on the matching host. It disables updater artefacts and distribution signing, so it does not need release secrets.
 
 ## Build a release
 
@@ -75,11 +74,11 @@ The config creates a DMG on macOS, deb, RPM, and AppImage packages on Linux, and
 
 ## Build the Flatpak
 
-First build the Linux deb package with `pnpm release:build`. Then install `flatpak`, `flatpak-builder`, and the GNOME 50 SDK. Run:
+First build the Linux packages with `pnpm bundle:local`. Use `pnpm release:build` instead when you have the release keys. Then install `flatpak`, `flatpak-builder`, and the GNOME 50 SDK. Run:
 
 ```sh
 pnpm flatpak:build
-flatpak build-bundle flatpak-repo Maestral.flatpak org.getmaestral.Maestral
+flatpak build-bundle flatpak-repo maestral.flatpak org.getmaestral.maestral
 ```
 
 The local manifest extracts the tested Tauri deb into the Flatpak. It pins the Flathub shared module used by Tauri's tray library. The sandbox can access the home folder because the sync service must read and write the selected Dropbox folder.

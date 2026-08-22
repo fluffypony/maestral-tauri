@@ -1,11 +1,58 @@
 import { describe, expect, it } from "vitest";
 import { parseHandshake, parseRemoteFolders, parseSnapshot, parseSyncEventPage } from "./contracts";
 
+const requiredMethods = [
+  "get_app_snapshot",
+  "wait_for_sync_events",
+  "status_change_longpoll",
+  "get_auth_url",
+  "link",
+  "create_dropbox_directory",
+  "list_folder",
+  "exclude_items",
+  "include_items",
+  "start_sync",
+  "stop_sync",
+  "unlink",
+  "clear_fatal_errors",
+  "shutdown_daemon",
+];
+const requiredWrites = [
+  "notification_snooze",
+  "notification_level",
+  "bandwidth_limit_down",
+  "bandwidth_limit_up",
+];
+
+function handshake(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    protocol_version: 1,
+    daemon_version: "1.9.7.dev0",
+    methods: requiredMethods,
+    properties: { read: [], write: requiredWrites },
+    ...overrides,
+  };
+}
+
 describe("daemon contracts", () => {
   it("rejects an incompatible protocol", () => {
     expect(() =>
       parseHandshake({ protocol_version: 2, daemon_version: "2.0", methods: [], properties: {} }),
     ).toThrow(/protocol 1/);
+  });
+
+  it("requires the minimum daemon version", () => {
+    expect(() => parseHandshake(handshake({ daemon_version: "1.9.6" }))).toThrow(/1\.9\.7/);
+    expect(parseHandshake(handshake()).daemon_version).toBe("1.9.7.dev0");
+  });
+
+  it("requires every RPC capability used by the app", () => {
+    expect(() => parseHandshake(handshake({ methods: requiredMethods.slice(1) }))).toThrow(
+      /get_app_snapshot/,
+    );
+    expect(() =>
+      parseHandshake(handshake({ properties: { read: [], write: requiredWrites.slice(1) } })),
+    ).toThrow(/notification_snooze/);
   });
 
   it("derives the setup phase and normalises tagged enums", () => {

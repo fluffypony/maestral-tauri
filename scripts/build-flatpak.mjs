@@ -1,4 +1,4 @@
-import { access, copyFile, readdir } from "node:fs/promises";
+import { access, copyFile, readFile, readdir, writeFile } from "node:fs/promises";
 import { spawnSync } from "node:child_process";
 import { resolve } from "node:path";
 
@@ -38,9 +38,29 @@ const checkout = spawnSync(
 if (checkout.error) throw checkout.error;
 if (checkout.status !== 0) process.exit(checkout.status ?? 1);
 
+const appIndicatorManifest = resolve(
+  sharedModules,
+  "libayatana-appindicator",
+  "libayatana-appindicator-gtk3.json",
+);
+const appIndicator = JSON.parse(await readFile(appIndicatorManifest, "utf8"));
+const cmakeModules = [
+  appIndicator,
+  ...appIndicator.modules.filter((module) => typeof module === "object"),
+];
+for (const name of ["libayatana-appindicator", "ayatana-ido", "libayatana-indicator"]) {
+  const module = cmakeModules.find((candidate) => candidate.name === name);
+  if (!module) throw new Error(`The pinned shared modules are missing ${name}`);
+  module["config-opts"] ??= [];
+  if (!module["config-opts"].includes("-DCMAKE_INSTALL_LIBDIR=lib")) {
+    module["config-opts"].push("-DCMAKE_INSTALL_LIBDIR=lib");
+  }
+}
+await writeFile(appIndicatorManifest, `${JSON.stringify(appIndicator, null, 2)}\n`);
+
 const result = spawnSync(
   "flatpak-builder",
-  ["--force-clean", "--repo=flatpak-repo", "flatpak-build", "flatpak/org.getmaestral.Maestral.yml"],
+  ["--force-clean", "--repo=flatpak-repo", "flatpak-build", "flatpak/org.getmaestral.maestral.yml"],
   { stdio: "inherit" },
 );
 if (result.error) throw result.error;

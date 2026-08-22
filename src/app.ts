@@ -17,6 +17,7 @@ import {
   isCompletedSyncEvent,
   latestCompletedSyncTime,
 } from "./features/activity";
+import { EventCursorTracker } from "./features/daemon-session";
 import { looksLikeOfficialDropboxFolder } from "./features/setup";
 import {
   appVersion,
@@ -67,7 +68,7 @@ export class MaestralApp {
   private toastTimer: number | null = null;
   private pollGeneration = 0;
   private reconnectTimer: number | null = null;
-  private eventCursor: number | null = null;
+  private readonly eventCursor = new EventCursorTracker();
   private knownIssues: Set<string> | null = null;
   private folders: FolderTreeNode[] = [];
   private foldersLoading = false;
@@ -183,9 +184,9 @@ export class MaestralApp {
   private async pollEvents(generation: number): Promise<void> {
     try {
       while (generation === this.pollGeneration && this.connection === "connected") {
-        const page = await this.api.waitForEvents(this.eventCursor, 30);
+        const page = await this.api.waitForEvents(this.eventCursor.current, 30);
         if (generation !== this.pollGeneration) return;
-        this.eventCursor = page.cursor;
+        this.eventCursor.advance(page.cursor);
         if (page.events.length > 0) {
           this.addEvents(page.events);
           this.sendEventNotifications(page.events);
@@ -242,10 +243,12 @@ export class MaestralApp {
 
   private setDisconnected(error: unknown, reconnect = false, reconnectDelay = 3000): void {
     this.pollGeneration += 1;
+    if (reconnect) this.eventCursor.reset();
     this.connection = "disconnected";
     this.connectionError = errorMessage(error);
     this.render();
     void this.api.updateTray({
+      configName: this.api.configName,
       status: "Daemon unavailable",
       account: null,
       usage: null,
@@ -1496,6 +1499,7 @@ export class MaestralApp {
       : null;
     await this.api
       .updateTray({
+        configName: this.api.configName,
         status: `${status.label} · ${status.detail.replace(/\.$/, "")}`,
         account: this.snapshot.account?.email ?? null,
         usage,

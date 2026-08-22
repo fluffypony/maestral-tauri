@@ -106,6 +106,7 @@ fn validate_method(method: &str) -> Result<(), RpcClientError> {
         "exclude_items",
         "include_items",
         "clear_fatal_errors",
+        "shutdown_daemon",
     ];
 
     if ALLOWED.contains(&method) {
@@ -401,5 +402,11 @@ mod tests {
             br#"{"jsonrpc":"2.0","id":7,"error":{"code":-32602,"message":"Bad params"}}"#;
         let error = parse_response(7, response).unwrap_err();
         assert!(matches!(error, RpcClientError::Remote { code: -32602, .. }));
+    }
+
+    #[test]
+    fn allows_the_tray_to_stop_the_daemon() {
+        assert!(validate_method("shutdown_daemon").is_ok());
+        assert!(validate_params("shutdown_daemon", None).is_ok());
     }
 }

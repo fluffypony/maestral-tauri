@@ -107,8 +107,31 @@ export class MockDaemonApi implements DaemonApi {
     return {
       protocol_version: 1,
       daemon_version: "2.0.0-dev",
-      methods: ["get_app_snapshot", "wait_for_sync_events", "status_change_longpoll"],
-      properties: { read: [], write: ["notification_level", "notification_snooze"] },
+      methods: [
+        "get_app_snapshot",
+        "wait_for_sync_events",
+        "status_change_longpoll",
+        "get_auth_url",
+        "link",
+        "create_dropbox_directory",
+        "list_folder",
+        "exclude_items",
+        "include_items",
+        "start_sync",
+        "stop_sync",
+        "unlink",
+        "clear_fatal_errors",
+        "shutdown_daemon",
+      ],
+      properties: {
+        read: [],
+        write: [
+          "notification_level",
+          "notification_snooze",
+          "bandwidth_limit_down",
+          "bandwidth_limit_up",
+        ],
+      },
     };
   }
 
