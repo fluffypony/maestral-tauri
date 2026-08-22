@@ -4,17 +4,30 @@ import type {
   RemoteFolder,
   SelectiveSyncMode,
   SelectiveSyncStatus,
+  SharedLink,
   SyncEventPage,
   TrayUpdate,
 } from "./contracts";
-import type { DaemonApi, WritableProperty } from "./daemon";
+import {
+  directSharedLinkParams,
+  publicSharedLinkParams,
+  type DaemonApi,
+  type WritableProperty,
+} from "./daemon";
 
 const now = Date.now() / 1000;
 type MockSetupPhase = "link" | "folder" | "selective_sync" | "complete";
 
 export class MockDaemonApi implements DaemonApi {
   public readonly configName = "maestral";
+  public readonly calls: Array<{ method: string; params: unknown }> = [];
   private cursor = 4;
+  private readonly sharedLinks = new Map<string, SharedLink[]>([
+    [
+      "/notes/meeting.txt",
+      [mockSharedLink("/Notes/meeting.txt", "https://www.dropbox.com/scl/fi/mock/meeting.txt")],
+    ],
+  ]);
   private data: AppSnapshot = {
     config_name: "maestral",
     version: "2.0.0-dev",
@@ -121,6 +134,8 @@ export class MockDaemonApi implements DaemonApi {
         "list_folder",
         "set_selective_sync",
         "selective_sync_status",
+        "list_shared_links",
+        "create_shared_link",
         "start_sync",
         "stop_sync",
         "unlink",
@@ -210,6 +225,27 @@ export class MockDaemonApi implements DaemonApi {
     return selectedDescendant ? "partially included" : "included";
   }
 
+  public async listDirectSharedLinks(path: string): Promise<SharedLink[]> {
+    this.calls.push({
+      method: "list_shared_links",
+      params: directSharedLinkParams(path),
+    });
+    return structuredClone(this.sharedLinks.get(normaliseMockPath(path)) ?? []);
+  }
+
+  public async createPublicSharedLink(path: string): Promise<SharedLink> {
+    this.calls.push({
+      method: "create_shared_link",
+      params: publicSharedLinkParams(path),
+    });
+    const link = mockSharedLink(
+      path,
+      `https://www.dropbox.com/scl/fi/mock${encodeURI(path)}`,
+    );
+    this.sharedLinks.set(normaliseMockPath(path), [link]);
+    return structuredClone(link);
+  }
+
   public async startSync(): Promise<void> {
     this.data.paused = false;
     this.data.running = true;
@@ -261,4 +297,19 @@ function canonicalMockPaths(paths: readonly string[]): string[] {
 
 function isMockChild(path: string, parent: string): boolean {
   return parent === "/" ? path !== "/" && path.startsWith("/") : path.startsWith(`${parent}/`);
+}
+
+function normaliseMockPath(path: string): string {
+  return path.toLowerCase().replace(/\/+$/, "") || "/";
+}
+
+function mockSharedLink(path: string, url: string): SharedLink {
+  return {
+    url,
+    name: path.split("/").at(-1) || "Dropbox",
+    path_lower: normaliseMockPath(path),
+    expires: null,
+    audience: "public",
+    access_level: "viewer",
+  };
 }

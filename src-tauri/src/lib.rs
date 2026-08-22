@@ -1,3 +1,4 @@
+mod file_actions;
 mod migrations;
 mod rpc;
 mod sidecar;
@@ -16,8 +17,8 @@ pub fn run() {
     };
 
     #[cfg(desktop)]
-    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-        tray::show_main_window(app);
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+        file_actions::handle_second_instance(app, &args);
     }));
 
     builder
@@ -28,15 +29,19 @@ pub fn run() {
                 .app_name("Maestral")
                 .build(),
         )
+        .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_process::init())
         .plugin(updater.build())
+        .manage(file_actions::FileActionBroker::default())
         .manage(sidecar::SidecarState::default())
         .manage(tray::TrayState::default())
         .setup(|app| {
             tray::setup(app)?;
             migrations::remove_stale_launch_agents(app.handle());
+            let args: Vec<_> = std::env::args().collect();
+            file_actions::handle_startup(app.handle(), &args);
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -46,6 +51,10 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            file_actions::register_file_action_root,
+            file_actions::unregister_file_action_root,
+            file_actions::take_file_actions,
+            file_actions::show_main_window,
             rpc::daemon_call,
             sidecar::ensure_daemon,
             tray::update_tray,

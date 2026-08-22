@@ -2,6 +2,8 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 import {
   parseHandshake,
   parseRemoteFolders,
+  parseSharedLink,
+  parseSharedLinks,
   parseSelectiveSyncStatus,
   parseSnapshot,
   parseSyncEventPage,
@@ -10,6 +12,7 @@ import {
   type RemoteFolder,
   type SelectiveSyncMode,
   type SelectiveSyncStatus,
+  type SharedLink,
   type SyncEventPage,
   type TrayUpdate,
 } from "./contracts";
@@ -27,6 +30,8 @@ export interface DaemonApi {
   listFolders(path: string): Promise<RemoteFolder[]>;
   setSelectiveSync(mode: SelectiveSyncMode, paths: readonly string[]): Promise<void>;
   selectiveSyncStatus(path: string): Promise<SelectiveSyncStatus>;
+  listDirectSharedLinks(path: string): Promise<SharedLink[]>;
+  createPublicSharedLink(path: string): Promise<SharedLink>;
   startSync(): Promise<void>;
   stopSync(): Promise<void>;
   unlink(): Promise<void>;
@@ -41,6 +46,29 @@ export type WritableProperty =
   | "bandwidth_limit_down"
   | "bandwidth_limit_up"
   | "ignore_symlinks";
+
+export function directSharedLinkParams(path: string): Record<string, unknown> {
+  return { dbx_path: path, direct_only: true };
+}
+
+export function publicSharedLinkParams(path: string): Record<string, unknown> {
+  return {
+    dbx_path: path,
+    visibility: {
+      __maestral_type__: "enum",
+      class: "maestral.core.LinkAudience",
+      value: "public",
+    },
+    access_level: {
+      __maestral_type__: "enum",
+      class: "maestral.core.LinkAccessLevel",
+      value: "viewer",
+    },
+    allow_download: null,
+    password: null,
+    expires: null,
+  };
+}
 
 export class TauriDaemonApi implements DaemonApi {
   public readonly configName: string;
@@ -109,6 +137,18 @@ export class TauriDaemonApi implements DaemonApi {
   public async selectiveSyncStatus(path: string): Promise<SelectiveSyncStatus> {
     return parseSelectiveSyncStatus(
       await this.call("selective_sync_status", { dbx_path: path }),
+    );
+  }
+
+  public async listDirectSharedLinks(path: string): Promise<SharedLink[]> {
+    return parseSharedLinks(
+      await this.call("list_shared_links", directSharedLinkParams(path)),
+    );
+  }
+
+  public async createPublicSharedLink(path: string): Promise<SharedLink> {
+    return parseSharedLink(
+      await this.call("create_shared_link", publicSharedLinkParams(path)),
     );
   }
 

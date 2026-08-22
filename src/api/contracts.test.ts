@@ -3,6 +3,8 @@ import {
   parseHandshake,
   parseRemoteFolders,
   parseSelectiveSyncStatus,
+  parseSharedLink,
+  parseSharedLinks,
   parseSnapshot,
   parseSyncEventPage,
 } from "./contracts";
@@ -17,6 +19,8 @@ const requiredMethods = [
   "list_folder",
   "set_selective_sync",
   "selective_sync_status",
+  "list_shared_links",
+  "create_shared_link",
   "start_sync",
   "stop_sync",
   "unlink",
@@ -71,6 +75,17 @@ describe("daemon contracts", () => {
   });
 
   it.each(["set_selective_sync", "selective_sync_status"])(
+    "requires the %s method",
+    (missing) => {
+      expect(() =>
+        parseHandshake(
+          handshake({ methods: requiredMethods.filter((method) => method !== missing) }),
+        ),
+      ).toThrow(new RegExp(missing));
+    },
+  );
+
+  it.each(["list_shared_links", "create_shared_link"])(
     "requires the %s method",
     (missing) => {
       expect(() =>
@@ -192,5 +207,67 @@ describe("daemon contracts", () => {
 
   it("rejects an invalid event cursor", () => {
     expect(() => parseSyncEventPage({ cursor: -1, events: [] })).toThrow(/cursor/);
+  });
+
+  it("unwraps shared-link metadata and its tagged permission enums", () => {
+    const link = parseSharedLink({
+      __maestral_type__: "dataclass",
+      class: "maestral.core.SharedLinkMetadata",
+      fields: {
+        url: "https://www.dropbox.com/scl/fi/abc/notes.txt",
+        name: "notes.txt",
+        path_lower: "/notes.txt",
+        expires: {
+          __maestral_type__: "datetime",
+          value: "2027-01-02T03:04:05+00:00",
+        },
+        link_permissions: {
+          __maestral_type__: "dataclass",
+          class: "maestral.core.LinkPermissions",
+          fields: {
+            effective_audience: {
+              __maestral_type__: "enum",
+              class: "maestral.core.LinkAudience",
+              value: "public",
+            },
+            link_access_level: {
+              __maestral_type__: "enum",
+              class: "maestral.core.LinkAccessLevel",
+              value: "viewer",
+            },
+          },
+        },
+      },
+    });
+
+    expect(link).toEqual({
+      url: "https://www.dropbox.com/scl/fi/abc/notes.txt",
+      name: "notes.txt",
+      path_lower: "/notes.txt",
+      expires: "2027-01-02T03:04:05+00:00",
+      audience: "public",
+      access_level: "viewer",
+    });
+  });
+
+  it("rejects unsafe shared-link URLs", () => {
+    const value = {
+      url: "http://example.com/file",
+      path_lower: "/file",
+      link_permissions: {},
+    };
+    expect(() => parseSharedLinks([value])).toThrow(/HTTPS/);
+  });
+
+  it("rejects unsafe paths in shared-link metadata", () => {
+    expect(() =>
+      parseSharedLinks([
+        {
+          url: "https://www.dropbox.com/scl/fi/abc/file",
+          path_lower: "/safe/../file",
+          link_permissions: {},
+        },
+      ]),
+    ).toThrow(/path/);
   });
 });

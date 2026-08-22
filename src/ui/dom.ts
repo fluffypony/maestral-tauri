@@ -27,7 +27,9 @@ export function h<K extends keyof HTMLElementTagNameMap>(
       element.addEventListener(name.slice(2).toLowerCase(), value as EventListener);
     } else if (name === "dataset" && typeof value === "object") {
       Object.assign(element.dataset, value);
-    } else if (value !== false || name.startsWith("aria-")) {
+    } else if (name.startsWith("aria-")) {
+      element.setAttribute(name, String(value));
+    } else if (value !== false) {
       element.setAttribute(name, value === true ? "" : String(value));
     }
   }

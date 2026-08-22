@@ -22,4 +22,45 @@ describe("mock daemon selective sync", () => {
 
     expect((await daemon.snapshot()).ignore_symlinks).toBe(true);
   });
+
+  it("lists exact direct links without creating a missing link", async () => {
+    const daemon = new MockDaemonApi();
+
+    await expect(daemon.listDirectSharedLinks("/Missing.txt")).resolves.toEqual([]);
+    expect(daemon.calls).toEqual([
+      {
+        method: "list_shared_links",
+        params: { dbx_path: "/Missing.txt", direct_only: true },
+      },
+    ]);
+  });
+
+  it("creates a public viewer link with tagged enum values after a direct call", async () => {
+    const daemon = new MockDaemonApi();
+
+    const link = await daemon.createPublicSharedLink("/Notes/new.txt");
+
+    expect(link.path_lower).toBe("/notes/new.txt");
+    expect(daemon.calls).toEqual([
+      {
+        method: "create_shared_link",
+        params: {
+          dbx_path: "/Notes/new.txt",
+          visibility: {
+            __maestral_type__: "enum",
+            class: "maestral.core.LinkAudience",
+            value: "public",
+          },
+          access_level: {
+            __maestral_type__: "enum",
+            class: "maestral.core.LinkAccessLevel",
+            value: "viewer",
+          },
+          allow_download: null,
+          password: null,
+          expires: null,
+        },
+      },
+    ]);
+  });
 });

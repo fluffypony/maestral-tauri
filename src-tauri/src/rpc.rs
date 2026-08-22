@@ -105,6 +105,8 @@ fn validate_method(method: &str) -> Result<(), RpcClientError> {
         "stop_sync",
         "set_selective_sync",
         "selective_sync_status",
+        "list_shared_links",
+        "create_shared_link",
         "clear_fatal_errors",
         "shutdown_daemon",
     ];
@@ -121,6 +123,8 @@ fn validate_params(method: &str, params: Option<&Value>) -> Result<(), RpcClient
         "rpc.set" => validate_property_write(params),
         "set_selective_sync" => validate_selective_sync(params),
         "selective_sync_status" => validate_selective_sync_status(params),
+        "list_shared_links" => validate_list_shared_links(params),
+        "create_shared_link" => validate_create_shared_link(params),
         _ => Ok(()),
     }
 }
@@ -198,6 +202,65 @@ fn validate_selective_sync_status(params: Option<&Value>) -> Result<(), RpcClien
     } else {
         Err(RpcClientError::InvalidParams(method.to_owned()))
     }
+}
+
+fn validate_list_shared_links(params: Option<&Value>) -> Result<(), RpcClientError> {
+    let method = "list_shared_links";
+    let values = params
+        .and_then(Value::as_object)
+        .filter(|values| values.len() == 2)
+        .ok_or_else(|| RpcClientError::InvalidParams(method.to_owned()))?;
+    let valid = values
+        .get("dbx_path")
+        .and_then(Value::as_str)
+        .is_some_and(valid_dropbox_path)
+        && values.get("direct_only").and_then(Value::as_bool) == Some(true);
+    if valid {
+        Ok(())
+    } else {
+        Err(RpcClientError::InvalidParams(method.to_owned()))
+    }
+}
+
+fn validate_create_shared_link(params: Option<&Value>) -> Result<(), RpcClientError> {
+    let method = "create_shared_link";
+    let values = params
+        .and_then(Value::as_object)
+        .filter(|values| values.len() == 6)
+        .ok_or_else(|| RpcClientError::InvalidParams(method.to_owned()))?;
+    let valid = values
+        .get("dbx_path")
+        .and_then(Value::as_str)
+        .is_some_and(valid_dropbox_path)
+        && valid_tagged_enum(
+            values.get("visibility"),
+            "maestral.core.LinkAudience",
+            "public",
+        )
+        && valid_tagged_enum(
+            values.get("access_level"),
+            "maestral.core.LinkAccessLevel",
+            "viewer",
+        )
+        && ["allow_download", "password", "expires"]
+            .iter()
+            .all(|name| values.get(*name).is_some_and(Value::is_null));
+    if valid {
+        Ok(())
+    } else {
+        Err(RpcClientError::InvalidParams(method.to_owned()))
+    }
+}
+
+fn valid_tagged_enum(value: Option<&Value>, class: &str, enum_value: &str) -> bool {
+    value
+        .and_then(Value::as_object)
+        .filter(|values| values.len() == 3)
+        .is_some_and(|values| {
+            values.get("__maestral_type__").and_then(Value::as_str) == Some("enum")
+                && values.get("class").and_then(Value::as_str) == Some(class)
+                && values.get("value").and_then(Value::as_str) == Some(enum_value)
+        })
 }
 
 fn valid_dropbox_path(path: &str) -> bool {
@@ -493,6 +556,76 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn requires_exact_direct_shared_link_lookups() {
+        assert!(validate_method("list_shared_links").is_ok());
+        assert!(
+            validate_params(
+                "list_shared_links",
+                Some(&serde_json::json!({
+                    "dbx_path": "/Projects/App",
+                    "direct_only": true
+                })),
+            )
+            .is_ok()
+        );
+        for params in [
+            serde_json::json!({ "dbx_path": "/Projects/App" }),
+            serde_json::json!({ "dbx_path": "/Projects/App", "direct_only": false }),
+            serde_json::json!({
+                "dbx_path": "/Projects/App",
+                "direct_only": true,
+                "parent_links": true
+            }),
+            serde_json::json!({ "dbx_path": "../App", "direct_only": true }),
+        ] {
+            assert!(validate_params("list_shared_links", Some(&params)).is_err());
+        }
+    }
+
+    #[test]
+    fn allows_only_the_explicit_initial_public_link_contract() {
+        assert!(validate_method("create_shared_link").is_ok());
+        let valid = serde_json::json!({
+            "dbx_path": "/Projects/App",
+            "visibility": {
+                "__maestral_type__": "enum",
+                "class": "maestral.core.LinkAudience",
+                "value": "public"
+            },
+            "access_level": {
+                "__maestral_type__": "enum",
+                "class": "maestral.core.LinkAccessLevel",
+                "value": "viewer"
+            },
+            "allow_download": null,
+            "password": null,
+            "expires": null
+        });
+        assert!(validate_params("create_shared_link", Some(&valid)).is_ok());
+
+        let mut invalid = Vec::new();
+        let mut plain_enums = valid.clone();
+        plain_enums["visibility"] = serde_json::json!("public");
+        invalid.push(plain_enums);
+        let mut wrong_audience = valid.clone();
+        wrong_audience["visibility"]["value"] = serde_json::json!("team");
+        invalid.push(wrong_audience);
+        let mut wrong_access = valid.clone();
+        wrong_access["access_level"]["class"] = serde_json::json!("maestral.core.LinkAudience");
+        invalid.push(wrong_access);
+        let mut hidden_option = valid.clone();
+        hidden_option["password"] = serde_json::json!("secret");
+        invalid.push(hidden_option);
+        let mut extra = valid.clone();
+        extra["silent"] = serde_json::json!(true);
+        invalid.push(extra);
+
+        for params in invalid {
+            assert!(validate_params("create_shared_link", Some(&params)).is_err());
+        }
     }
 
     #[test]

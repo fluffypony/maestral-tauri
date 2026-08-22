@@ -6,6 +6,7 @@
   "permissions": [
     "core:default",
     "autostart:default",
+    "clipboard-manager:allow-write-text",
     "dialog:allow-open",
     "notification:default",
     "opener:allow-open-path",

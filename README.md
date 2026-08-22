@@ -7,7 +7,8 @@ The app includes:
 - a native tray menu with status, account usage, recent changes, pause controls, and notification snooze;
 - a three-step setup flow for Dropbox access, the local folder, and selective sync;
 - activity, sync issue, selective-sync, account, bandwidth, notification, and autostart controls;
-- native notifications, single-instance handling, and signed app updates.
+- native notifications, single-instance handling, and signed app updates;
+- a secure local action broker for future Finder, Explorer, and Nautilus adapters.
 
 ## Develop
 
@@ -35,6 +36,8 @@ Open `http://127.0.0.1:1420/?demo`. Add `&setup=link`, `&setup=folder`, or `&set
 The app uses newline-delimited JSON-RPC 2.0 protocol version 1. It has no Pyro or in-process Python path. Rust applies a method allowlist before it connects to the daemon.
 
 Unix systems use the per-config Maestral socket. Windows reads `%LOCALAPPDATA%/maestral/<config>.endpoint` and accepts loopback addresses only. The TypeScript boundary checks handshake, snapshot, folder, issue, and sync-event values before the UI uses them.
+
+The file-manager broker accepts short-lived owner-only request files and receives only a UUID during app activation. It supports Share, Copy Dropbox link, Stop syncing, and Choose folders. See the [adapter contract](docs/file-manager-actions.md).
 
 ## Build the sidecar
 

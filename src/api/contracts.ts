@@ -11,6 +11,8 @@ const REQUIRED_METHODS = [
   "list_folder",
   "set_selective_sync",
   "selective_sync_status",
+  "list_shared_links",
+  "create_shared_link",
   "start_sync",
   "stop_sync",
   "unlink",
@@ -37,6 +39,8 @@ export type SetupPhase = "link" | "folder" | "selective_sync" | "complete";
 export type SyncDirection = "up" | "down";
 export type SelectiveSyncMode = "exclude" | "include";
 export type SelectiveSyncStatus = "included" | "partially included" | "excluded";
+export type LinkAudience = "public" | "team" | "no_one" | "other";
+export type LinkAccessLevel = "viewer" | "editor" | "other";
 
 export interface Handshake {
   protocol_version: typeof RPC_PROTOCOL_VERSION;
@@ -118,6 +122,15 @@ export interface RemoteFolder {
   path_lower: string;
 }
 
+export interface SharedLink {
+  url: string;
+  name: string;
+  path_lower: string;
+  expires: string | null;
+  audience: LinkAudience;
+  access_level: LinkAccessLevel;
+}
+
 export interface TrayUpdate {
   configName: string;
   status: string;
@@ -179,6 +192,11 @@ function enumValue(value: unknown, fallback: string): string {
     return string(item.value, fallback).toLowerCase();
   }
   return fallback;
+}
+
+function taggedScalar(value: unknown): unknown {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return value;
+  return (value as JsonObject).value;
 }
 
 function array(value: unknown): unknown[] {
@@ -373,4 +391,56 @@ export function parseRemoteFolders(value: unknown): RemoteFolder[] {
       path_display: string(fields.path_display),
       path_lower: string(fields.path_lower).toLowerCase(),
     }));
+}
+
+export function parseSharedLink(value: unknown): SharedLink {
+  const raw = taggedObject(value, "Shared link");
+  const permissions = taggedObject(raw.link_permissions, "Shared link permissions");
+  const url = string(raw.url);
+  const path = string(raw.path_lower).toLowerCase();
+  let parsedUrl: URL;
+  try {
+    parsedUrl = new URL(url);
+  } catch {
+    throw new TypeError("The shared-link URL is not valid");
+  }
+  if (parsedUrl.protocol !== "https:" || parsedUrl.username || parsedUrl.password) {
+    throw new TypeError("The shared-link URL must use HTTPS");
+  }
+  if (!validDropboxPath(path)) throw new TypeError("The shared-link path is not valid");
+
+  const audienceValue = enumValue(permissions.effective_audience, "other");
+  const accessValue = enumValue(permissions.link_access_level, "other");
+  const audience: LinkAudience =
+    audienceValue === "public" ||
+    audienceValue === "team" ||
+    audienceValue === "no_one"
+      ? audienceValue
+      : "other";
+  const accessLevel: LinkAccessLevel =
+    accessValue === "viewer" || accessValue === "editor" ? accessValue : "other";
+  const expiresValue = taggedScalar(raw.expires);
+
+  return {
+    url: parsedUrl.toString(),
+    name: string(raw.name),
+    path_lower: path,
+    expires: typeof expiresValue === "string" ? expiresValue : null,
+    audience,
+    access_level: accessLevel,
+  };
+}
+
+export function parseSharedLinks(value: unknown): SharedLink[] {
+  return array(value).map(parseSharedLink);
+}
+
+function validDropboxPath(path: string): boolean {
+  if (path === "/") return true;
+  if (!path.startsWith("/") || path.endsWith("/") || path.includes("\\")) return false;
+  if ([...path].some((character) => character < " " || character === "\u007f")) return false;
+  return path
+    .slice(1)
+    .split("/")
+    .every((part) => part.length > 0 && part !== "." && part !== "..");
 }

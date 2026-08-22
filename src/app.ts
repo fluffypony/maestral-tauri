@@ -3,6 +3,8 @@ import type {
   ConnectionState,
   Handshake,
   SelectiveSyncMode,
+  SelectiveSyncStatus,
+  SharedLink,
   SyncEvent,
   SyncIssue,
 } from "./api/contracts";
@@ -22,13 +24,23 @@ import {
   latestCompletedSyncTime,
 } from "./features/activity";
 import { EventCursorTracker } from "./features/daemon-session";
+import {
+  actionItemName,
+  linkText,
+  stopSyncPlan,
+  usableDirectLink,
+  type FileActionItem,
+  type FileActionRequest,
+} from "./features/file-actions";
 import { looksLikeOfficialDropboxFolder } from "./features/setup";
 import {
   appVersion,
   autostartEnabled,
   checkAppUpdate,
   chooseFolder,
+  copyText,
   installAppUpdate,
+  listenForFileActions,
   listenForTrayActions,
   listenForDaemonExit,
   notificationPermission,
@@ -36,7 +48,11 @@ import {
   openExternalUrl,
   requestNotificationPermission,
   revealPath,
+  registerFileActionRoot,
   setAutostart,
+  shareText,
+  showMainWindow,
+  unregisterFileActionRoot,
   type UpdateInfo,
 } from "./platform";
 import { h, type Child } from "./ui/dom";
@@ -63,6 +79,26 @@ interface SelectiveSyncDraft {
   mode: SelectiveSyncMode;
   paths: string[];
 }
+
+interface LinkResolution {
+  item: FileActionItem;
+  link: SharedLink | null;
+}
+
+type FileActionDialog =
+  | {
+      kind: "links";
+      intent: "share" | "copy";
+      request: FileActionRequest;
+      resolutions: LinkResolution[];
+      loading: boolean;
+      error: string;
+    }
+  | {
+      kind: "stop";
+      request: FileActionRequest;
+      error: string;
+    };
 
 export class MaestralApp {
   private readonly root: HTMLElement;
@@ -94,6 +130,11 @@ export class MaestralApp {
   private appVersion = "";
   private dialogMode: DialogMode = null;
   private dialogReturnFocus: Exclude<DialogMode, null> | null = null;
+  private fileActionDialog: FileActionDialog | null = null;
+  private readonly fileActionQueue: FileActionRequest[] = [];
+  private readonly seenFileActionIds = new Set<string>();
+  private processingFileAction = false;
+  private selectiveActionItems: FileActionItem[] = [];
   private update: UpdateState = {
     checking: false,
     available: null,
@@ -109,6 +150,14 @@ export class MaestralApp {
   public async start(): Promise<void> {
     this.render();
     void this.loadPlatformState();
+    const fileActionError = (error: unknown) => {
+      void showMainWindow();
+      this.showToast(`File-manager action failed: ${errorMessage(error)}`, "error");
+    };
+    void listenForFileActions(
+      (request) => this.enqueueFileAction(request),
+      fileActionError,
+    ).catch(fileActionError);
     void listenForTrayActions((action) => void this.handleTrayAction(action));
     void listenForDaemonExit((event) => {
       if (event.config_name !== this.api.configName) return;
@@ -149,11 +198,15 @@ export class MaestralApp {
       this.knownIssues = new Set(allIssues(this.snapshot).map(issueIdentity));
       this.connection = "connected";
       this.selectedLocalPath ||= this.snapshot.dropbox_path;
+      await this.syncFileActionRoot().catch((error) => {
+        this.showToast(`File-manager actions are unavailable: ${errorMessage(error)}`, "error");
+      });
       this.render();
       void this.syncTray();
       if (this.snapshot.setup_phase === "selective_sync") void this.loadRootFolders();
       void this.pollStatus(generation);
       void this.pollEvents(generation);
+      void this.drainFileActions();
     } catch (error) {
       this.setDisconnected(error);
     }
@@ -176,6 +229,7 @@ export class MaestralApp {
     const snapshot = await this.api.snapshot();
     this.sendIssueNotifications(snapshot);
     this.snapshot = snapshot;
+    void this.syncFileActionRoot().catch(() => undefined);
     this.render();
     void this.syncTray();
   }
@@ -257,6 +311,8 @@ export class MaestralApp {
     if (reconnect) this.eventCursor.reset();
     this.connection = "disconnected";
     this.connectionError = errorMessage(error);
+    if (this.fileActionQueue.length > 0) void showMainWindow();
+    void unregisterFileActionRoot(this.fileActionRootId()).catch(() => undefined);
     this.render();
     void this.api.updateTray({
       configName: this.api.configName,
@@ -284,10 +340,16 @@ export class MaestralApp {
       this.root.append(this.renderShell());
     }
     if (this.toast) this.root.append(this.renderToast(this.toast));
-    if (this.dialogMode) {
+    if (this.dialogMode && !this.fileActionDialog) {
       const dialog = this.renderAccountDialog(this.dialogMode);
       this.root.append(dialog);
       dialog.showModal();
+    }
+    if (this.fileActionDialog) {
+      const dialog = this.renderFileActionDialog(this.fileActionDialog);
+      this.root.append(dialog);
+      dialog.showModal();
+      window.queueMicrotask(() => dialog.querySelector<HTMLButtonElement>("button")?.focus());
     }
   }
 
@@ -815,6 +877,27 @@ export class MaestralApp {
       "div",
       { className: "page" },
       this.renderPageHeader("Selective sync", "Choose which Dropbox folders stay on this computer."),
+      this.selectiveActionItems.length > 0
+        ? h(
+            "aside",
+            {
+              className: "file-action-context",
+              "aria-labelledby": "file-action-context-title",
+            },
+            h(
+              "div",
+              {},
+              h("h2", { id: "file-action-context-title", text: "Selected in the file manager" }),
+              h("p", {
+                text: this.selectiveActionItems.map((item) => item.providerPath).join(", "),
+              }),
+            ),
+            this.button("Dismiss", "quiet", () => {
+              this.selectiveActionItems = [];
+              this.render();
+            }),
+          )
+        : null,
       h(
         "aside",
         { className: "info-panel" },
@@ -1016,8 +1099,12 @@ export class MaestralApp {
     const item = h(
       "div",
       {
-        className: "tree-item",
+        className: `tree-item${this.selectiveActionItems.some(
+          (item) => item.providerPath.toLowerCase() === node.path_lower,
+        ) ? " file-action-target" : ""}`,
         role: "treeitem",
+        tabindex: -1,
+        dataset: { providerPath: node.path_lower },
         "aria-level": level,
         "aria-expanded": node.expanded,
         "aria-checked": state === "mixed" ? "mixed" : state === "included",
@@ -1371,6 +1458,182 @@ export class MaestralApp {
     ) as HTMLDialogElement;
   }
 
+  private renderFileActionDialog(state: FileActionDialog): HTMLDialogElement {
+    const cancel = () => this.closeFileActionDialog();
+    const commonAttributes = {
+      className: "dialog-layer",
+      "aria-labelledby": "file-action-dialog-title",
+      oncancel: (event: Event) => {
+        event.preventDefault();
+        cancel();
+      },
+      onclick: (event: Event) => {
+        if (event.target === event.currentTarget && this.busyAction === null) cancel();
+      },
+    };
+
+    if (state.kind === "stop") {
+      const multiple = state.request.items.length > 1;
+      const confirmButton = this.button(
+        this.busyAction === "file-action-stop" ? "Stopping sync…" : "Stop syncing",
+        "danger",
+        () => void this.confirmStopSyncing(state),
+      );
+      confirmButton.disabled = this.busyAction !== null;
+      return h(
+        "dialog",
+        commonAttributes,
+        h(
+          "section",
+          { className: "dialog-card file-action-dialog" },
+          h("div", { className: "dialog-icon" }, icon("alert", 22)),
+          h("h2", {
+            id: "file-action-dialog-title",
+            text: multiple ? "Stop syncing these items?" : "Stop syncing this item?",
+          }),
+          h("p", {
+            text: multiple
+              ? "Maestral will remove the local copies. The items will stay in Dropbox."
+              : "Maestral will remove the local copy. The item will stay in Dropbox.",
+          }),
+          this.renderFileActionItems(
+            state.request.items.map((item) => ({ item, detail: item.providerPath })),
+          ),
+          state.error ? h("p", { className: "dialog-error", role: "alert", text: state.error }) : null,
+          h(
+            "footer",
+            { className: "dialog-actions" },
+            this.button("Cancel", "secondary", cancel),
+            confirmButton,
+          ),
+        ),
+      ) as HTMLDialogElement;
+    }
+
+    const missing = state.resolutions.filter((resolution) => !resolution.link);
+    const available = state.resolutions.filter(
+      (resolution): resolution is LinkResolution & { link: SharedLink } =>
+        resolution.link !== null,
+    );
+    const isShare = state.intent === "share";
+    const multiple = state.request.items.length > 1;
+    let actionButton: HTMLButtonElement | null = null;
+    if (!state.loading && state.error) {
+      actionButton = this.button("Try again", "primary", () => void this.retryLinkAction(state));
+    } else if (!state.loading) {
+      if (isShare) {
+        const createsLinks = missing.length > 0;
+        const label = createsLinks
+          ? this.busyAction === "file-action-links"
+            ? "Creating links…"
+            : `Create ${missing.length === 1 ? "a public link" : "public links"} and share`
+          : this.busyAction === "file-action-links"
+            ? "Opening share menu…"
+            : "Share links";
+        actionButton = this.button(label, "primary", () =>
+          void this.completeLinkAction(state, createsLinks));
+      } else if (available.length > 0) {
+        actionButton = this.button(
+          this.busyAction === "file-action-links"
+            ? "Copying…"
+            : missing.length > 0
+              ? "Copy available links"
+              : "Copy links",
+          "primary",
+          () => void this.completeLinkAction(state, false),
+        );
+      }
+    }
+    if (actionButton) actionButton.disabled = this.busyAction !== null;
+
+    const heading = isShare
+      ? multiple
+        ? "Share Dropbox items"
+        : "Share Dropbox item"
+      : multiple
+        ? "Copy Dropbox links"
+        : "Copy Dropbox link";
+    return h(
+      "dialog",
+      commonAttributes,
+      h(
+        "section",
+        { className: "dialog-card file-action-dialog" },
+        h("div", { className: "dialog-icon link-icon" }, icon("link", 22)),
+        h("h2", { id: "file-action-dialog-title", text: heading }),
+        h("p", {
+          text: isShare
+            ? "Maestral uses a direct link for each selected item."
+            : "Maestral copies only links made for the exact selected items.",
+        }),
+        state.loading
+          ? h(
+              "div",
+              { className: "dialog-loading", role: "status" },
+              h("span", { className: "spinner spinner-small" }),
+              "Checking direct links…",
+            )
+          : this.renderFileActionItems(
+              state.resolutions.map((resolution) => ({
+                item: resolution.item,
+                detail: resolution.link
+                  ? audienceLabel(resolution.link.audience)
+                  : "No direct link",
+                missing: !resolution.link,
+              })),
+            ),
+        !state.loading && missing.length > 0 && isShare
+          ? h(
+              "aside",
+              { className: "link-audience-note" },
+              h("h3", { text: "New link audience: Public" }),
+              h("p", {
+                text: "Anyone with a new link can view the item. Maestral creates it only after you confirm.",
+              }),
+            )
+          : null,
+        !state.loading && missing.length > 0 && !isShare
+          ? h("p", {
+              className: "dialog-note",
+              text: "Maestral did not create a link. Use Share if you want to create a public link.",
+            })
+          : null,
+        state.error ? h("p", { className: "dialog-error", role: "alert", text: state.error }) : null,
+        h(
+          "footer",
+          { className: "dialog-actions" },
+          this.button(isShare ? "Cancel" : "Close", "secondary", cancel),
+          actionButton,
+        ),
+      ),
+    ) as HTMLDialogElement;
+  }
+
+  private renderFileActionItems(
+    rows: Array<{ item: FileActionItem; detail: string; missing?: boolean }>,
+  ): HTMLElement {
+    return h(
+      "ul",
+      { className: "file-action-items", "aria-label": "Selected items" },
+      ...rows.map((row) =>
+        h(
+          "li",
+          {},
+          h("span", { className: "file-action-item-icon", "aria-hidden": "true" }, icon("file", 17)),
+          h(
+            "span",
+            { className: "file-action-item-copy" },
+            h("span", { className: "file-action-item-name", text: actionItemName(row.item) }),
+            h("span", {
+              className: `file-action-item-detail${row.missing ? " missing" : ""}`,
+              text: row.detail,
+            }),
+          ),
+        ),
+      ),
+    );
+  }
+
   private renderToast(toast: Toast): HTMLElement {
     return h(
       "div",
@@ -1406,6 +1669,322 @@ export class MaestralApp {
       iconName ? icon(iconName, 17) : null,
       h("span", { text: label }),
     );
+  }
+
+  private fileActionRootId(): string {
+    return `dropbox:${this.api.configName}`;
+  }
+
+  private async syncFileActionRoot(): Promise<void> {
+    const snapshot = this.snapshot;
+    if (
+      this.connection !== "connected" ||
+      !snapshot ||
+      snapshot.setup_phase !== "complete" ||
+      !snapshot.dropbox_path
+    ) {
+      await unregisterFileActionRoot(this.fileActionRootId());
+      return;
+    }
+    await registerFileActionRoot({
+      rootId: this.fileActionRootId(),
+      provider: "dropbox",
+      configName: this.api.configName,
+      localPath: snapshot.dropbox_path,
+      ignoreSymlinks: snapshot.ignore_symlinks,
+    });
+  }
+
+  private enqueueFileAction(request: FileActionRequest): void {
+    if (request.provider !== "dropbox" || request.configName !== this.api.configName) return;
+    if (this.seenFileActionIds.has(request.requestId)) return;
+    if (this.fileActionQueue.length >= 128) {
+      void showMainWindow();
+      this.showToast("Too many file-manager actions are waiting", "error");
+      return;
+    }
+    this.seenFileActionIds.add(request.requestId);
+    if (this.seenFileActionIds.size > 512) {
+      const oldest = this.seenFileActionIds.values().next().value;
+      if (typeof oldest === "string") this.seenFileActionIds.delete(oldest);
+    }
+    this.fileActionQueue.push(request);
+    if (this.connection === "disconnected") void showMainWindow();
+    void this.drainFileActions();
+  }
+
+  private async drainFileActions(): Promise<void> {
+    if (
+      this.processingFileAction ||
+      this.fileActionDialog ||
+      this.connection !== "connected" ||
+      !this.snapshot
+    ) {
+      return;
+    }
+    const request = this.fileActionQueue.shift();
+    if (!request) return;
+    this.processingFileAction = true;
+    try {
+      if (this.snapshot.setup_phase !== "complete") {
+        await showMainWindow();
+        this.showToast("Finish Dropbox setup before you use file-manager actions", "error");
+        return;
+      }
+      switch (request.action) {
+        case "share":
+          await this.prepareLinkAction(request, "share");
+          break;
+        case "copy_link":
+          await this.prepareLinkAction(request, "copy");
+          break;
+        case "stop_syncing":
+          await showMainWindow();
+          this.dialogMode = null;
+          this.fileActionDialog = { kind: "stop", request, error: "" };
+          this.render();
+          break;
+        case "choose_folders":
+          await this.openChooseFolders(request);
+          break;
+      }
+    } finally {
+      this.processingFileAction = false;
+      if (!this.fileActionDialog) void this.drainFileActions();
+    }
+  }
+
+  private async prepareLinkAction(
+    request: FileActionRequest,
+    intent: "share" | "copy",
+  ): Promise<void> {
+    const state: Extract<FileActionDialog, { kind: "links" }> = {
+      kind: "links",
+      intent,
+      request,
+      resolutions: [],
+      loading: true,
+      error: "",
+    };
+    if (intent === "share") {
+      await showMainWindow();
+      this.dialogMode = null;
+      this.fileActionDialog = state;
+      this.render();
+    }
+
+    try {
+      state.resolutions = await mapWithConcurrency(request.items, 4, async (item) => {
+        const links = await this.api.listDirectSharedLinks(item.providerPath);
+        return { item, link: usableDirectLink(links, item.providerPath) };
+      });
+      state.loading = false;
+
+      if (intent === "copy" && state.resolutions.every((resolution) => resolution.link)) {
+        const links = state.resolutions.map((resolution) => resolution.link!);
+        await copyText(linkText(links));
+        const noun = links.length === 1 ? "link" : "links";
+        if (this.notificationsGranted) notify(`Dropbox ${noun} copied`, `${links.length} ${noun} copied.`);
+        this.showToast(`Dropbox ${noun} copied`, "success");
+        return;
+      }
+    } catch (error) {
+      state.loading = false;
+      state.error = errorMessage(error);
+    }
+
+    if (intent === "copy") {
+      await showMainWindow();
+      this.dialogMode = null;
+      this.fileActionDialog = state;
+    }
+    this.render();
+  }
+
+  private async completeLinkAction(
+    state: Extract<FileActionDialog, { kind: "links" }>,
+    createMissing: boolean,
+  ): Promise<void> {
+    if (this.fileActionDialog !== state || this.busyAction !== null) return;
+    this.busyAction = "file-action-links";
+    state.error = "";
+    this.render();
+    try {
+      const resolutions = [...state.resolutions];
+      if (createMissing) {
+        if (state.intent !== "share") throw new Error("Copy Dropbox link cannot create a link");
+        for (let index = 0; index < resolutions.length; index += 1) {
+          const resolution = resolutions[index]!;
+          if (resolution.link) continue;
+          const created = await this.api.createPublicSharedLink(resolution.item.providerPath);
+          const exact = usableDirectLink([created], resolution.item.providerPath);
+          if (!exact) throw new Error(`Dropbox did not return a direct link for ${resolution.item.providerPath}`);
+          resolutions[index] = { ...resolution, link: exact };
+          state.resolutions = [...resolutions];
+        }
+      }
+
+      const links = resolutions.flatMap((resolution) =>
+        resolution.link ? [resolution.link] : [],
+      );
+      if (links.length === 0) throw new Error("No direct Dropbox links are available");
+      const text = linkText(links);
+      if (state.intent === "copy") {
+        await copyText(text);
+        this.showToast(links.length === 1 ? "Dropbox link copied" : "Dropbox links copied", "success");
+      } else {
+        const result = await shareText(
+          links.length === 1 ? actionItemName(resolutions[0]!.item) : "Dropbox items",
+          text,
+        );
+        if (result === "cancelled") {
+          this.showToast("Sharing cancelled", "info");
+          return;
+        }
+        this.showToast(
+          result === "copied"
+            ? links.length === 1
+              ? "Share link copied"
+              : "Share links copied"
+            : links.length === 1
+              ? "Link shared"
+              : "Links shared",
+          "success",
+        );
+      }
+      this.fileActionDialog = null;
+    } catch (error) {
+      state.error = errorMessage(error);
+    } finally {
+      this.busyAction = null;
+      this.render();
+      if (!this.fileActionDialog) void this.drainFileActions();
+    }
+  }
+
+  private async retryLinkAction(
+    state: Extract<FileActionDialog, { kind: "links" }>,
+  ): Promise<void> {
+    if (this.fileActionDialog !== state || this.busyAction !== null) return;
+    this.busyAction = "file-action-links";
+    state.error = "";
+    state.loading = true;
+    this.render();
+    try {
+      state.resolutions = await mapWithConcurrency(state.request.items, 4, async (item) => {
+        const links = await this.api.listDirectSharedLinks(item.providerPath);
+        return { item, link: usableDirectLink(links, item.providerPath) };
+      });
+    } catch (error) {
+      state.error = errorMessage(error);
+    } finally {
+      state.loading = false;
+      this.busyAction = null;
+      this.render();
+    }
+  }
+
+  private async confirmStopSyncing(
+    state: Extract<FileActionDialog, { kind: "stop" }>,
+  ): Promise<void> {
+    if (this.fileActionDialog !== state || this.busyAction !== null) return;
+    if (this.selectiveSyncDraft) {
+      this.fileActionDialog = null;
+      await this.openChooseFolders(
+        state.request,
+        "Review the current folder draft before you stop sync for these items.",
+      );
+      return;
+    }
+
+    this.busyAction = "file-action-stop";
+    state.error = "";
+    this.render();
+    try {
+      await this.refreshSnapshot();
+      const snapshot = this.requireSnapshot();
+      const statusEntries = await mapWithConcurrency(state.request.items, 4, async (item) => [
+        normaliseFileActionPath(item.providerPath),
+        await this.api.selectiveSyncStatus(item.providerPath),
+      ] as const);
+      const statuses = new Map<string, SelectiveSyncStatus>(statusEntries);
+      const plan = stopSyncPlan(
+        snapshot.selective_sync_mode,
+        snapshot.selective_sync_paths,
+        state.request.items.map((item) => item.providerPath),
+        statuses,
+      );
+      if (plan.kind === "choose") {
+        this.fileActionDialog = null;
+        await this.openChooseFolders(state.request, plan.reason);
+        return;
+      }
+      if (plan.kind === "unchanged") {
+        this.fileActionDialog = null;
+        this.showToast("The selected items do not sync on this computer", "info");
+        return;
+      }
+
+      await this.api.setSelectiveSync(plan.mode, plan.paths);
+      this.selectiveSyncDraft = null;
+      await this.refreshSnapshot();
+      this.fileActionDialog = null;
+      this.showToast(
+        state.request.items.length === 1 ? "Item will stop syncing" : "Items will stop syncing",
+        "success",
+      );
+    } catch (error) {
+      state.error = errorMessage(error);
+    } finally {
+      this.busyAction = null;
+      this.render();
+      if (!this.fileActionDialog) void this.drainFileActions();
+    }
+  }
+
+  private closeFileActionDialog(): void {
+    if (this.busyAction !== null) return;
+    this.fileActionDialog = null;
+    this.render();
+    void this.drainFileActions();
+  }
+
+  private async openChooseFolders(request: FileActionRequest, message?: string): Promise<void> {
+    this.fileActionDialog = null;
+    this.dialogMode = null;
+    this.screen = "selective";
+    this.selectiveActionItems = request.items;
+    await showMainWindow();
+    this.render();
+    await this.loadRootFolders();
+    await this.revealSelectiveTargets(request.items.map((item) => item.providerPath));
+    if (message) this.showToast(message, "info");
+  }
+
+  private async revealSelectiveTargets(paths: readonly string[]): Promise<void> {
+    for (const path of paths) {
+      const parts = normaliseFileActionPath(path).split("/").filter(Boolean);
+      for (let depth = 1; depth < parts.length; depth += 1) {
+        const ancestor = `/${parts.slice(0, depth).join("/")}`;
+        const node = findFolderNode(this.folders, ancestor);
+        if (node && !node.expanded) await this.toggleFolderExpanded(node);
+      }
+    }
+    window.queueMicrotask(() => {
+      const rows = [...this.root.querySelectorAll<HTMLElement>("[data-provider-path]")];
+      for (const path of paths) {
+        const target = normaliseFileActionPath(path);
+        const parts = target.split("/").filter(Boolean);
+        for (let depth = parts.length; depth > 0; depth -= 1) {
+          const candidate = `/${parts.slice(0, depth).join("/")}`;
+          const row = rows.find((item) => item.dataset.providerPath === candidate);
+          if (!row) continue;
+          row.focus();
+          row.scrollIntoView({ block: "center" });
+          return;
+        }
+      }
+    });
   }
 
   private async openDropboxAuth(): Promise<void> {
@@ -1795,6 +2374,56 @@ export class MaestralApp {
     if (!this.snapshot) throw new Error("The daemon snapshot is not available");
     return this.snapshot;
   }
+}
+
+function audienceLabel(audience: SharedLink["audience"]): string {
+  switch (audience) {
+    case "public":
+      return "Public direct link";
+    case "team":
+      return "Team direct link";
+    case "no_one":
+      return "Existing-access direct link";
+    default:
+      return "Direct link";
+  }
+}
+
+function normaliseFileActionPath(path: string): string {
+  return path.toLowerCase().replace(/\/+$/, "") || "/";
+}
+
+function findFolderNode(nodes: readonly FolderTreeNode[], path: string): FolderTreeNode | null {
+  const target = normaliseFileActionPath(path);
+  for (const node of nodes) {
+    if (node.path_lower === target) return node;
+    if (node.children) {
+      const child = findFolderNode(node.children, target);
+      if (child) return child;
+    }
+  }
+  return null;
+}
+
+async function mapWithConcurrency<T, R>(
+  values: readonly T[],
+  concurrency: number,
+  mapper: (value: T) => Promise<R>,
+): Promise<R[]> {
+  const results = new Array<R>(values.length);
+  let next = 0;
+  const workers = Array.from(
+    { length: Math.min(Math.max(1, concurrency), values.length) },
+    async () => {
+      while (next < values.length) {
+        const index = next;
+        next += 1;
+        results[index] = await mapper(values[index]!);
+      }
+    },
+  );
+  await Promise.all(workers);
+  return results;
 }
 
 function statusPresentation(snapshot: AppSnapshot): {

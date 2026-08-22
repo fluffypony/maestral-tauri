@@ -1,7 +1,8 @@
 import { getVersion } from "@tauri-apps/api/app";
-import { isTauri } from "@tauri-apps/api/core";
+import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { disable, enable, isEnabled } from "@tauri-apps/plugin-autostart";
+import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { open } from "@tauri-apps/plugin-dialog";
 import {
   isPermissionGranted,
@@ -11,6 +12,11 @@ import {
 import { openPath, openUrl } from "@tauri-apps/plugin-opener";
 import { relaunch } from "@tauri-apps/plugin-process";
 import { check, type Update } from "@tauri-apps/plugin-updater";
+import {
+  parseFileActionRequest,
+  type FileActionRequest,
+  type FileActionRootRegistration,
+} from "./features/file-actions";
 
 let pendingUpdate: Update | null = null;
 
@@ -114,4 +120,74 @@ export async function listenForDaemonExit(
     const exit = parseDaemonSidecarExit(event.payload);
     if (exit) handler(exit);
   });
+}
+
+export async function listenForFileActions(
+  handler: (request: FileActionRequest) => void,
+  onError: (error: unknown) => void,
+): Promise<UnlistenFn> {
+  if (!isTauri()) {
+    const listener = (event: Event) => {
+      if (!(event instanceof CustomEvent)) return;
+      try {
+        handler(parseFileActionRequest(event.detail));
+      } catch {
+        // Browser demo events are an untrusted test interface. Ignore malformed values.
+      }
+    };
+    window.addEventListener("maestral:file-action", listener);
+    return () => window.removeEventListener("maestral:file-action", listener);
+  }
+
+  const drain = async () => {
+    const values = await invoke<unknown[]>("take_file_actions");
+    for (const value of values) handler(parseFileActionRequest(value));
+  };
+  const unlisten = await listen("file-action-ready", () => void drain().catch(onError));
+  await drain();
+  return unlisten;
+}
+
+export async function registerFileActionRoot(
+  registration: FileActionRootRegistration,
+): Promise<void> {
+  if (!isTauri()) return;
+  await invoke("register_file_action_root", { registration });
+}
+
+export async function unregisterFileActionRoot(rootId: string): Promise<void> {
+  if (!isTauri()) return;
+  await invoke("unregister_file_action_root", { rootId });
+}
+
+export async function showMainWindow(): Promise<void> {
+  if (isTauri()) await invoke("show_main_window");
+}
+
+export async function copyText(text: string): Promise<void> {
+  if (isTauri()) {
+    await writeText(text);
+    return;
+  }
+  if (!navigator.clipboard?.writeText) {
+    throw new Error("The clipboard is not available");
+  }
+  await navigator.clipboard.writeText(text);
+}
+
+export async function shareText(
+  title: string,
+  text: string,
+): Promise<"shared" | "copied" | "cancelled"> {
+  if (navigator.share) {
+    try {
+      await navigator.share({ title, text });
+      return "shared";
+    } catch (error) {
+      if (error instanceof DOMException && error.name === "AbortError") return "cancelled";
+      throw error;
+    }
+  }
+  await copyText(text);
+  return "copied";
 }
