@@ -49,7 +49,11 @@ export class MockDaemonApi implements DaemonApi {
     paused: false,
     running: true,
     connected: true,
-    account: { display_name: "Avery Morgan", email: "avery@example.com" },
+    account: {
+      display_name: "Avery Morgan",
+      email: "avery@example.com",
+      type: "basic",
+    },
     space_usage: { used: 8_420_000_000, allocated: 20_000_000_000 },
     dropbox_path: "/Users/avery/Dropbox (Maestral)",
     sync_mode: "mirror",

@@ -187,7 +187,11 @@ describe("daemon contracts", () => {
       account: {
         __maestral_type__: "dataclass",
         class: "AccountInfo",
-        fields: { display_name: "Avery Morgan", email: "avery@example.com" },
+        fields: {
+          display_name: "Avery Morgan",
+          email: "avery@example.com",
+          type: "other",
+        },
       },
       space_usage: { used: 25, allocated: 100 },
       sync_mode: "virtual",
@@ -266,6 +270,7 @@ describe("daemon contracts", () => {
       title: "Dropbox folder missing",
       fatal: true,
     });
+    expect(snapshot.account?.type).toBe("other");
   });
 
   it("adds the protection phase only after an encrypted account is linked", () => {

@@ -70,6 +70,7 @@ export interface Handshake {
 export interface AccountSummary {
   display_name: string;
   email: string;
+  type: string;
 }
 
 export interface SpaceUsage {
@@ -394,6 +395,7 @@ export function parseSnapshot(value: unknown): AppSnapshot {
       ? {
           display_name: string(accountRaw.display_name),
           email: string(accountRaw.email),
+          type: string(accountRaw.type),
         }
       : null,
     space_usage: usageRaw

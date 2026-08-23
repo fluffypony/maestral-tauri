@@ -40,6 +40,8 @@ export interface FileActionRootRegistration {
   ignoreSymlinks: boolean;
 }
 
+export type DropboxAccountRole = "personal" | "work";
+
 type RegisterFileActionRoot = (registration: FileActionRootRegistration) => Promise<void>;
 type UnregisterFileActionRoot = (rootId: string) => Promise<void>;
 
@@ -184,15 +186,25 @@ export function actionItemName(item: FileActionItem): string {
   return parts.at(-1) || item.providerPath;
 }
 
-export function dropboxViewUrl(providerPath: string, isDirectory: boolean): string {
-  if (providerPath === "/") return "https://www.dropbox.com/home";
+export function dropboxAccountRole(accountType: string): DropboxAccountRole {
+  if (accountType === "business") return "work";
+  if (accountType === "basic" || accountType === "pro") return "personal";
+  throw new TypeError("The Dropbox account role is not available");
+}
+
+export function dropboxViewUrl(
+  providerPath: string,
+  isDirectory: boolean,
+  role: DropboxAccountRole,
+): string {
+  if (providerPath === "/") return `https://www.dropbox.com/home?role=${role}`;
   const location = isDirectory ? "home" : "preview";
   const encodedPath = providerPath
     .slice(1)
     .split("/")
     .map(encodePathComponent)
     .join("/");
-  return `https://www.dropbox.com/${location}/${encodedPath}`;
+  return `https://www.dropbox.com/${location}/${encodedPath}?role=${role}`;
 }
 
 export function stopSyncPlan(

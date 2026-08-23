@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { SharedLink } from "../api/contracts";
 import {
   actionItemName,
+  dropboxAccountRole,
   dropboxViewUrl,
   FileActionRootCoordinator,
   linkText,
@@ -228,20 +229,31 @@ describe("file-action contract", () => {
 });
 
 describe("Dropbox view URLs", () => {
+  it("selects the Dropbox browser role from the account type", () => {
+    expect(dropboxAccountRole("basic")).toBe("personal");
+    expect(dropboxAccountRole("pro")).toBe("personal");
+    expect(dropboxAccountRole("business")).toBe("work");
+    expect(() => dropboxAccountRole("other")).toThrow(/role/);
+  });
+
   it("opens the Dropbox home for the provider root", () => {
-    expect(dropboxViewUrl("/", true)).toBe("https://www.dropbox.com/home");
-    expect(dropboxViewUrl("/", false)).toBe("https://www.dropbox.com/home");
+    expect(dropboxViewUrl("/", true, "personal")).toBe(
+      "https://www.dropbox.com/home?role=personal",
+    );
+    expect(dropboxViewUrl("/", false, "work")).toBe(
+      "https://www.dropbox.com/home?role=work",
+    );
   });
 
   it("encodes each directory path component", () => {
-    expect(dropboxViewUrl("/Projects/Q1 plans", true)).toBe(
-      "https://www.dropbox.com/home/Projects/Q1%20plans",
+    expect(dropboxViewUrl("/Projects/Q1 plans", true, "work")).toBe(
+      "https://www.dropbox.com/home/Projects/Q1%20plans?role=work",
     );
   });
 
   it("opens and fully encodes a file preview path", () => {
-    expect(dropboxViewUrl("/Résumés/50% #1's.txt", false)).toBe(
-      "https://www.dropbox.com/preview/R%C3%A9sum%C3%A9s/50%25%20%231%27s.txt",
+    expect(dropboxViewUrl("/Résumés/50% #1's.txt", false, "personal")).toBe(
+      "https://www.dropbox.com/preview/R%C3%A9sum%C3%A9s/50%25%20%231%27s.txt?role=personal",
     );
   });
 });

@@ -29,6 +29,7 @@ import { EventCursorTracker } from "./features/daemon-session";
 import { canRetryConfiguredRoot, retryConfiguredRoot } from "./features/recovery";
 import {
   actionItemName,
+  dropboxAccountRole,
   dropboxViewUrl,
   FileActionRootCoordinator,
   linkText,
@@ -2295,7 +2296,10 @@ export class MaestralApp {
         case "view_on_dropbox": {
           const item = request.items[0]!;
           try {
-            await openExternalUrl(dropboxViewUrl(item.providerPath, item.isDirectory));
+            const role = dropboxAccountRole(this.snapshot.account?.type ?? "");
+            await openExternalUrl(
+              dropboxViewUrl(item.providerPath, item.isDirectory, role),
+            );
           } catch (error) {
             await showMainWindow();
             this.showToast(
