@@ -13,7 +13,7 @@ import {
   statSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -67,6 +67,29 @@ export function launcherRelativePath(platform = process.platform) {
     return join("cryptomator", launcherName, `${launcherName}.exe`);
   }
   throw new Error(`Cryptomator packaging does not support ${platform}`);
+}
+
+export function cryptomatorBundleEnvironment(
+  resourceDirectory,
+  { platform = process.platform, environment = process.env } = {},
+) {
+  if (platform !== "linux") return {};
+
+  const serverLibraryDirectory = resolve(
+    resourceDirectory,
+    "cryptomator",
+    launcherName,
+    "lib",
+    "runtime",
+    "lib",
+    "server",
+  );
+  const existingLibraryPath = environment.LD_LIBRARY_PATH?.trim();
+  return {
+    LD_LIBRARY_PATH: [serverLibraryDirectory, existingLibraryPath]
+      .filter(Boolean)
+      .join(delimiter),
+  };
 }
 
 export function javaMajor(versionOutput) {
@@ -312,10 +335,20 @@ export function buildCryptomatorSidecar(options = {}) {
     if (!existsSync(resolve(stageRoot, launcher))) {
       throw new Error(`The staged Cryptomator launcher is missing: ${launcher}`);
     }
+    const bundleEnvironment = cryptomatorBundleEnvironment(stageRoot, {
+      environment: buildEnvironment,
+    });
+    if (
+      process.platform === "linux" &&
+      !existsSync(resolve(bundleEnvironment.LD_LIBRARY_PATH.split(delimiter, 1)[0], "libjvm.so"))
+    ) {
+      throw new Error("The staged Cryptomator JVM library is missing.");
+    }
     return {
       target,
       resourceDirectory: stageRoot,
       launcher,
+      bundleEnvironment,
       config: { bundle: { resources: { [`${stageRoot}/`]: "" } } },
     };
   } finally {

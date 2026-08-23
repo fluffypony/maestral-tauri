@@ -7,8 +7,14 @@ import { buildCryptomatorSidecar } from "./build-cryptomator-sidecar.mjs";
 import { buildSidecar } from "./build-sidecar.mjs";
 import { buildSmartSyncAdapter } from "./build-smart-sync-adapter.mjs";
 import { buildWindowsFileActions } from "./build-windows-file-actions.mjs";
+import {
+  normaliseExistingLinuxMainBinary,
+  setPortablePackageUmask,
+} from "./package-permissions.mjs";
 import { runPnpm } from "./run-pnpm.mjs";
 import { stageSidecar } from "./stage-sidecar.mjs";
+
+setPortablePackageUmask();
 
 const args = process.argv.slice(2);
 const targetFlags = [args.indexOf("--target"), args.indexOf("-t")].filter(
@@ -100,6 +106,7 @@ const releaseArgs = [...args];
 if (!argumentTarget && target) releaseArgs.push("--target", target);
 const buildEnvironment = {
   ...process.env,
+  ...cryptomator.bundleEnvironment,
   MAESTRAL_CRYPTOMATOR_LAUNCHER: cryptomator.launcher,
 };
 let temporaryDirectory = null;
@@ -160,6 +167,8 @@ try {
       },
     }),
   );
+
+  normaliseExistingLinuxMainBinary({ target: target ? sidecar.target : null });
 
   const result = runPnpm(["tauri", "build", ...releaseArgs], {
     env: buildEnvironment,

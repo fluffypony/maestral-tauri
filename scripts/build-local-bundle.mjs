@@ -6,8 +6,14 @@ import { buildFinderExtension } from "./build-finder-extension.mjs";
 import { buildSidecar } from "./build-sidecar.mjs";
 import { buildSmartSyncAdapter } from "./build-smart-sync-adapter.mjs";
 import { buildWindowsFileActions } from "./build-windows-file-actions.mjs";
+import {
+  normaliseExistingLinuxMainBinary,
+  setPortablePackageUmask,
+} from "./package-permissions.mjs";
 import { runPnpm } from "./run-pnpm.mjs";
 import { stageSidecar } from "./stage-sidecar.mjs";
+
+setPortablePackageUmask();
 
 if (!["darwin", "linux", "win32"].includes(process.platform)) {
   throw new Error("Local packages support macOS, Linux, and Windows hosts");
@@ -81,6 +87,9 @@ const bundleArgs = process.platform === "darwin" ? ["--bundles", "app"] : [];
 const targetArgs = process.env.MAESTRAL_TARGET_TRIPLE?.trim() ? ["--target", target] : [];
 const featureArgs = smartSync?.extension ? ["--features", "macos-app-group"] : [];
 const signArgs = smartSync?.extension ? [] : ["--no-sign"];
+normaliseExistingLinuxMainBinary({
+  target: targetArgs.length > 0 ? target : null,
+});
 try {
   const result = runPnpm(
     [
@@ -96,6 +105,7 @@ try {
     {
       env: {
         ...process.env,
+        ...cryptomator.bundleEnvironment,
         MAESTRAL_CRYPTOMATOR_LAUNCHER: cryptomator.launcher,
         ...(appGroup ? { MAESTRAL_MACOS_APP_GROUP_ID: appGroup } : {}),
         ...(smartSync

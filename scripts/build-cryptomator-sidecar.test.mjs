@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  cryptomatorBundleEnvironment,
   javaArchitecture,
   javaMajor,
   launcherRelativePath,
@@ -26,5 +27,22 @@ describe("Cryptomator runtime packaging", () => {
     expect(launcherRelativePath("win32")).toBe(
       "cryptomator/maestral-cryptomator-sidecar/maestral-cryptomator-sidecar.exe",
     );
+  });
+
+  it("exposes the nested JVM library to the AppImage dependency scan", () => {
+    expect(
+      cryptomatorBundleEnvironment("/tmp/maestral-resources", {
+        platform: "linux",
+        environment: { LD_LIBRARY_PATH: "/opt/extra-libs" },
+      }),
+    ).toEqual({
+      LD_LIBRARY_PATH:
+        "/tmp/maestral-resources/cryptomator/maestral-cryptomator-sidecar/lib/runtime/lib/server:/opt/extra-libs",
+    });
+    expect(
+      cryptomatorBundleEnvironment("/tmp/maestral-resources", {
+        platform: "darwin",
+      }),
+    ).toEqual({});
   });
 });
