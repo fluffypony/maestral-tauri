@@ -50,7 +50,20 @@
     },
     "linux": {
       "appimage": {
-        "bundleMediaFramework": false
+        "bundleMediaFramework": false,
+        "files": {
+          "/usr/share/metainfo/org.getmaestral.maestral.metainfo.xml": "../flatpak/org.getmaestral.maestral.metainfo.xml"
+        }
+      },
+      "deb": {
+        "files": {
+          "/usr/share/metainfo/org.getmaestral.maestral.metainfo.xml": "../flatpak/org.getmaestral.maestral.metainfo.xml"
+        }
+      },
+      "rpm": {
+        "files": {
+          "/usr/share/metainfo/org.getmaestral.maestral.metainfo.xml": "../flatpak/org.getmaestral.maestral.metainfo.xml"
+        }
       }
     },
     "windows": {
