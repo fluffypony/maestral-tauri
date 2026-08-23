@@ -431,7 +431,9 @@ fn mailbox_path(_app: &AppHandle) -> Result<PathBuf, String> {
     {
         let local =
             std::env::var_os("LOCALAPPDATA").ok_or_else(|| "LOCALAPPDATA is not set".to_owned())?;
-        return Ok(PathBuf::from(local).join("Maestral").join("FileActions"));
+        return Ok(PathBuf::from(local)
+            .join("Maestral Data")
+            .join("FileActions"));
     }
 
     #[allow(unreachable_code)]

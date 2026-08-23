@@ -18,7 +18,7 @@ Maestral writes `roots.json` with owner-only access. Its location is:
 
 - macOS: `~/Library/Group Containers/<Apple Team ID>.org.getmaestral.maestral/FileActions/roots.json`
 - Linux: `$XDG_RUNTIME_DIR/maestral/file-actions/roots.json`, with the app data directory as a fallback
-- Windows: `%LOCALAPPDATA%\Maestral\FileActions\roots.json`
+- Windows: `%LOCALAPPDATA%\Maestral Data\FileActions\roots.json`
 
 The manifest expires after two minutes. Hide the Maestral menu when it is missing, expired, or invalid. It has this shape:
 

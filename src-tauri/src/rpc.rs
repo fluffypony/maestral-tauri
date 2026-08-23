@@ -447,7 +447,7 @@ async fn windows_endpoint(config_name: &str) -> Result<std::net::SocketAddr, Rpc
     let local_app_data = env::var_os("LOCALAPPDATA")
         .ok_or_else(|| RpcClientError::Endpoint("LOCALAPPDATA is not set".to_owned()))?;
     let path = PathBuf::from(local_app_data)
-        .join("maestral")
+        .join("Maestral Data")
         .join(format!("{config_name}.endpoint"));
     let bytes = tokio::fs::read(path).await?;
     let endpoint: WindowsEndpoint = serde_json::from_slice(&bytes)?;

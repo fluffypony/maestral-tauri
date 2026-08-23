@@ -35,7 +35,7 @@ Open `http://127.0.0.1:1420/?demo`. Add `&setup=link`, `&setup=folder`, or `&set
 
 The app uses newline-delimited JSON-RPC 2.0 protocol version 1. It has no Pyro or in-process Python path. Rust applies a method allowlist before it connects to the daemon.
 
-Unix systems use the per-config Maestral socket. Windows reads `%LOCALAPPDATA%/maestral/<config>.endpoint` and accepts loopback addresses only. The TypeScript boundary checks handshake, snapshot, folder, issue, and sync-event values before the UI uses them.
+Unix systems use the per-config Maestral socket. Windows reads `%LOCALAPPDATA%/Maestral Data/<config>.endpoint` and accepts loopback addresses only. The TypeScript boundary checks handshake, snapshot, folder, issue, and sync-event values before the UI uses them.
 
 The file-manager broker accepts short-lived owner-only request files and receives only a UUID during app activation. It supports Share, Copy Dropbox link, Stop syncing, and Choose folders. See the [adapter contract](docs/file-manager-actions.md).
 
