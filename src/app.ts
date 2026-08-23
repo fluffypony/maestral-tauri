@@ -5,6 +5,7 @@ import type {
   SelectiveSyncMode,
   SelectiveSyncStatus,
   SharedLink,
+  StorageProvider,
   SyncEvent,
   SyncIssue,
 } from "./api/contracts";
@@ -34,7 +35,13 @@ import {
   type FileActionItem,
   type FileActionRequest,
 } from "./features/file-actions";
-import { looksLikeOfficialDropboxFolder } from "./features/setup";
+import {
+  linkProviderAccount,
+  looksLikeOfficialDropboxFolder,
+  openProviderAuth,
+  providerLabel,
+  providerUsesAuthCode,
+} from "./features/setup";
 import {
   appVersion,
   autostartEnabled,
@@ -123,6 +130,8 @@ export class MaestralApp {
   private selectiveSyncDraft: SelectiveSyncDraft | null = null;
   private authCode = "";
   private authOpened = false;
+  private selectedProvider: StorageProvider = "dropbox";
+  private providerSelectionDirty = false;
   private allowPlaintextKeyring = false;
   private selectedLocalPath = "";
   private localPathError = "";
@@ -200,6 +209,8 @@ export class MaestralApp {
       await this.api.ensureRunning();
       this.handshakeInfo = await this.retryHandshake(generation);
       this.snapshot = await this.api.snapshot();
+      this.selectedProvider = this.snapshot.provider;
+      this.providerSelectionDirty = false;
       this.selectiveSyncDraft = null;
       this.knownIssues = new Set(allIssues(this.snapshot).map(issueIdentity));
       this.connection = "connected";
@@ -235,6 +246,10 @@ export class MaestralApp {
     const snapshot = await this.api.snapshot();
     this.sendIssueNotifications(snapshot);
     this.snapshot = snapshot;
+    if (!this.providerSelectionDirty || snapshot.provider === this.selectedProvider) {
+      this.selectedProvider = snapshot.provider;
+      this.providerSelectionDirty = false;
+    }
     void this.syncFileActionRoot().catch(() => undefined);
     this.render();
     void this.syncTray();
@@ -293,7 +308,10 @@ export class MaestralApp {
       notify(`${verb} ${name}`, event.dbx_path);
     }
     if (downloads.length > 4) {
-      notify("More Dropbox changes", `${downloads.length - 4} more downloads completed.`);
+      notify(
+        `More ${providerLabel(this.snapshot.provider)} changes`,
+        `${downloads.length - 4} more downloads completed.`,
+      );
     }
   }
 
@@ -419,37 +437,120 @@ export class MaestralApp {
   }
 
   private renderLinkStep(): HTMLElement {
-    const codeInput = h("input", {
-      id: "auth-code",
-      className: "text-input code-input",
-      type: "text",
-      autocomplete: "one-time-code",
-      spellcheck: "false",
-      value: this.authCode,
-      placeholder: "Paste the code from Dropbox",
-      oninput: (event: Event) => {
-        this.authCode = inputValue(event).trim();
+    const provider = this.selectedProvider;
+    const label = providerLabel(provider);
+    const usesCode = providerUsesAuthCode(provider);
+    const providerOptions: Array<{
+      provider: StorageProvider;
+      title: string;
+      help: string;
+    }> = [
+      {
+        provider: "dropbox",
+        title: "Dropbox",
+        help: "Use a Dropbox account and paste its authorisation code.",
       },
-    });
+      {
+        provider: "google_drive",
+        title: "Google Drive",
+        help: "Use a Google account with browser approval on this computer.",
+      },
+    ];
     const connect = this.button(
-      this.busyAction === "link" ? "Connecting…" : "Connect account",
+      this.busyAction === "link"
+        ? provider === "google_drive"
+          ? "Waiting for Google…"
+          : "Connecting…"
+        : `Connect ${label}`,
       "primary",
       () => void this.linkAccount(),
+      provider === "google_drive" ? "external" : undefined,
     );
     connect.disabled = this.busyAction !== null;
+    const authControls: Child[] = usesCode
+      ? [
+          this.button(
+            this.authOpened ? "Open Dropbox again" : "Open Dropbox",
+            "secondary",
+            () => void this.openDropboxAuth(),
+            "external",
+          ),
+          h(
+            "div",
+            { className: "field" },
+            h("label", { for: "auth-code", text: "Dropbox authorisation code" }),
+            h("input", {
+              id: "auth-code",
+              className: "text-input code-input",
+              type: "text",
+              autocomplete: "one-time-code",
+              spellcheck: "false",
+              value: this.authCode,
+              placeholder: "Paste the code from Dropbox",
+              oninput: (event: Event) => {
+                this.authCode = inputValue(event).trim();
+              },
+            }),
+          ),
+        ]
+      : [
+          h("p", {
+            className: "provider-auth-note",
+            text: "Google returns the approval through a local browser address. You do not need to paste a code.",
+          }),
+        ];
 
     return h(
       "section",
       { className: "setup-card", "aria-labelledby": "setup-title" },
       h("p", { className: "eyebrow", text: "Step 1 of 3" }),
-      h("h1", { id: "setup-title", text: "Connect Dropbox" }),
+      h("h1", { id: "setup-title", text: "Connect a storage account" }),
       h("p", {
         className: "lead",
-        text: "Maestral opens Dropbox in your browser. Dropbox then gives you a code to paste here.",
+        text: "Choose the service that Maestral will sync with this computer.",
       }),
-      this.button(this.authOpened ? "Open Dropbox again" : "Open Dropbox", "secondary", () =>
-        void this.openDropboxAuth(), "external"),
-      h("div", { className: "field" }, h("label", { for: "auth-code", text: "Authorisation code" }), codeInput),
+      h(
+        "fieldset",
+        { className: "selective-mode-control provider-control" },
+        h("legend", { text: "Storage service" }),
+        h(
+          "div",
+          { className: "selective-mode-options" },
+          ...providerOptions.map((option) =>
+            h(
+              "label",
+              { className: "selective-mode-option" },
+              h("input", {
+                type: "radio",
+                name: "storage-provider",
+                value: option.provider,
+                checked: provider === option.provider,
+                disabled: this.busyAction !== null,
+                onchange: (event: Event) => {
+                  if (checked(event)) this.selectStorageProvider(option.provider);
+                },
+              }),
+              h(
+                "span",
+                {},
+                h("span", { className: "selective-mode-title", text: option.title }),
+                h("span", { className: "selective-mode-help", text: option.help }),
+              ),
+            ),
+          ),
+        ),
+      ),
+      h(
+        "div",
+        { className: "provider-auth" },
+        h("h2", { text: `Authorise ${label}` }),
+        h("p", {
+          text: usesCode
+            ? "Open Dropbox, approve access, then paste the code that Dropbox gives you."
+            : "Maestral opens Google in your browser. Approve access there, then return to this app.",
+        }),
+        ...authControls,
+      ),
       h(
         "label",
         { className: "check-row" },
@@ -466,7 +567,7 @@ export class MaestralApp {
           h("span", { className: "check-title", text: "Allow plain-text token storage" }),
           h("span", {
             className: "check-help",
-            text: "Use this only when your system has no secure keyring.",
+            text: `Use this only when your system cannot store the ${label} token in a secure keyring.`,
           }),
         ),
       ),
@@ -475,7 +576,10 @@ export class MaestralApp {
   }
 
   private renderFolderStep(): HTMLElement {
-    const riskyPath = looksLikeOfficialDropboxFolder(this.selectedLocalPath);
+    const provider = this.requireSnapshot().provider;
+    const label = providerLabel(provider);
+    const riskyPath =
+      provider === "dropbox" && looksLikeOfficialDropboxFolder(this.selectedLocalPath);
     const pathInput = h("input", {
       id: "local-folder",
       className: `text-input${riskyPath || this.localPathError ? " invalid" : ""}`,
@@ -506,7 +610,7 @@ export class MaestralApp {
       h("h1", { id: "setup-title", text: "Choose a separate local folder" }),
       h("p", {
         className: "lead",
-        text: "This folder will hold the Dropbox files that Maestral downloads.",
+        text: `This folder will hold the ${label} files that Maestral downloads.`,
       }),
       h(
         "aside",
@@ -515,7 +619,7 @@ export class MaestralApp {
         h(
           "div",
           {},
-          h("h2", { text: "Do not share a folder with the Dropbox app" }),
+          h("h2", { text: `Do not share a folder with the ${label} app` }),
           h("p", {
             text: "Never point both apps at the same local folder, even if you do not run them together. Create a separate folder for Maestral.",
           }),
@@ -536,7 +640,7 @@ export class MaestralApp {
           className: "field-error",
           role: "alert",
           text: riskyPath
-            ? "That looks like the official Dropbox folder. Choose another folder, such as Dropbox (Maestral)."
+            ? `That looks like the official ${label} folder. Choose another folder, such as ${label} (Maestral).`
             : this.localPathError,
         }),
       ),
@@ -557,7 +661,7 @@ export class MaestralApp {
           h("span", { className: "check-title", text: "Use this folder only with Maestral" }),
           h("span", {
             className: "check-help",
-            text: "I will not use it with the official Dropbox app, now or later.",
+            text: `I will not use it with the official ${label} app, now or later.`,
           }),
         ),
       ),
@@ -693,6 +797,7 @@ export class MaestralApp {
 
   private renderActivity(): HTMLElement {
     const snapshot = this.requireSnapshot();
+    const provider = providerLabel(snapshot.provider);
     const status = statusPresentation(snapshot);
     const canRetryRoot = snapshot.fatal_errors.some(canRetryConfiguredRoot);
     const activities = [...snapshot.activity]
@@ -723,7 +828,7 @@ export class MaestralApp {
     const page = h(
       "div",
       { className: "page" },
-      this.renderPageHeader("Activity", "Your Dropbox status and recent changes."),
+      this.renderPageHeader("Activity", `Your ${provider} status and recent changes.`),
       h(
         "section",
         { className: `status-card ${status.tone}`, "aria-label": "Sync status" },
@@ -760,13 +865,14 @@ export class MaestralApp {
   private renderUsage(snapshot: AppSnapshot): HTMLElement {
     const usage = snapshot.space_usage!;
     const percent = usagePercent(usage.used, usage.allocated);
+    const provider = providerLabel(snapshot.provider);
     return h(
       "section",
-      { className: "usage-card", "aria-label": "Dropbox storage" },
+      { className: "usage-card", "aria-label": `${provider} storage` },
       h(
         "div",
         {},
-        h("p", { className: "usage-title", text: "Dropbox storage" }),
+        h("p", { className: "usage-title", text: `${provider} storage` }),
         h("p", {
           className: "usage-copy",
           text:
@@ -780,7 +886,7 @@ export class MaestralApp {
         {
           className: "usage-track",
           role: "progressbar",
-          "aria-label": "Dropbox storage used",
+          "aria-label": `${provider} storage used`,
           "aria-valuenow": Math.round(percent),
           "aria-valuemin": 0,
           "aria-valuemax": 100,
@@ -883,6 +989,7 @@ export class MaestralApp {
   }
 
   private renderSelectiveSync(): HTMLElement {
+    const provider = providerLabel(this.requireSnapshot().provider);
     const hasChanges = this.hasSelectiveSyncChanges();
     const apply = this.button(
       this.busyAction === "selective-sync" ? "Applying…" : "Apply changes",
@@ -899,7 +1006,7 @@ export class MaestralApp {
     return h(
       "div",
       { className: "page" },
-      this.renderPageHeader("Selective sync", "Choose which Dropbox folders stay on this computer."),
+      this.renderPageHeader("Selective sync", `Choose which ${provider} folders stay on this computer.`),
       this.selectiveActionItems.length > 0
         ? h(
             "aside",
@@ -925,7 +1032,7 @@ export class MaestralApp {
         "aside",
         { className: "info-panel" },
         h("p", {
-          text: "Maestral applies the mode and the full folder selection together. Files removed here stay in Dropbox.",
+          text: `Maestral applies the mode and the full folder selection together. Files removed here stay in ${provider}.`,
         }),
       ),
       this.renderSelectiveModeControl(),
@@ -937,7 +1044,7 @@ export class MaestralApp {
         h(
           "div",
           { className: "section-heading tree-heading" },
-          h("h2", { id: "folders-title", text: "Dropbox folders" }),
+          h("h2", { id: "folders-title", text: `${provider} folders` }),
           this.button("Reload", "quiet", () => void this.loadRootFolders(true), "refresh"),
         ),
         this.renderFolderTree(),
@@ -1009,6 +1116,7 @@ export class MaestralApp {
   }
 
   private renderSelectiveTools(): HTMLElement {
+    const provider = providerLabel(this.requireSnapshot().provider);
     const selection = this.currentSelectiveSync();
     const allPaths = selection.mode === "exclude" ? [] : ["/"];
     const noPaths = selection.mode === "exclude" ? ["/"] : [];
@@ -1027,7 +1135,7 @@ export class MaestralApp {
       h("p", {
         text:
           selection.mode === "exclude"
-            ? "Checked folders sync. Cleared folders stay in Dropbox."
+            ? `Checked folders sync. Cleared folders stay in ${provider}.`
             : "Only checked folders sync to this computer.",
       }),
       h("div", { className: "button-group" }, syncAll, syncNone),
@@ -1035,6 +1143,7 @@ export class MaestralApp {
   }
 
   private renderSelectiveWarning(): HTMLElement | null {
+    const provider = providerLabel(this.requireSnapshot().provider);
     const selection = this.currentSelectiveSync();
     const syncsNone =
       (selection.mode === "include" && selection.paths.length === 0) ||
@@ -1050,19 +1159,20 @@ export class MaestralApp {
         {},
         h("h2", { text: "No folders are selected" }),
         h("p", {
-          text: "Applying this choice removes managed Dropbox files from this computer. The files stay in Dropbox.",
+          text: `Applying this choice removes managed ${provider} files from this computer. The files stay in ${provider}.`,
         }),
       ),
     );
   }
 
   private renderFolderTree(): HTMLElement {
+    const provider = providerLabel(this.requireSnapshot().provider);
     if (this.foldersLoading && this.folders.length === 0) {
       return h(
         "div",
         { className: "tree-loading", role: "status" },
         h("span", { className: "spinner spinner-small" }),
-        "Loading Dropbox folders…",
+        `Loading ${provider} folders…`,
       );
     }
     if (this.folderError) {
@@ -1080,13 +1190,13 @@ export class MaestralApp {
         "folder",
         "No folders found",
         rootState === "excluded"
-          ? "No Dropbox items are selected for this computer."
-          : "Files in the Dropbox root will still sync.",
+          ? `No ${provider} items are selected for this computer.`
+          : `Files in the ${provider} root will still sync.`,
       );
     }
     return h(
       "div",
-      { className: "folder-tree", role: "tree", "aria-label": "Dropbox folders" },
+      { className: "folder-tree", role: "tree", "aria-label": `${provider} folders` },
       ...this.folders.map((node) => this.renderFolderNode(node, 1)),
     );
   }
@@ -1167,6 +1277,7 @@ export class MaestralApp {
 
   private renderSettings(): HTMLElement {
     const snapshot = this.requireSnapshot();
+    const provider = providerLabel(snapshot.provider);
     const notificationLevel = String(snapshot.notification_level);
     const downloadMbps = snapshot.bandwidth_limit_down / 1_000_000;
     const uploadMbps = snapshot.bandwidth_limit_up / 1_000_000;
@@ -1226,7 +1337,7 @@ export class MaestralApp {
         "Files",
         this.selectSetting(
           "Symbolic links",
-          "Dropbox cannot sync symbolic links. Choose whether Maestral reports or leaves them alone.",
+          `${provider} cannot sync symbolic links. Choose whether Maestral reports or leaves them alone.`,
           snapshot.ignore_symlinks ? "ignore" : "issue",
           [
             ["issue", "Show a sync issue"],
@@ -1294,9 +1405,11 @@ export class MaestralApp {
   }
 
   private renderAccountSettings(): HTMLElement {
-    const account = this.requireSnapshot().account;
+    const snapshot = this.requireSnapshot();
+    const account = snapshot.account;
+    const provider = providerLabel(snapshot.provider);
     return this.settingsGroup(
-      "Dropbox account",
+      `${provider} account`,
       h(
         "div",
         { className: "account-setting" },
@@ -1425,6 +1538,7 @@ export class MaestralApp {
 
   private renderAccountDialog(mode: Exclude<DialogMode, null>): HTMLDialogElement {
     const relink = mode === "relink";
+    const provider = providerLabel(this.requireSnapshot().provider);
     const cancel = () => {
       const returnFocus = this.dialogReturnFocus;
       this.dialogMode = null;
@@ -1464,11 +1578,11 @@ export class MaestralApp {
         h("div", { className: "dialog-icon" }, icon("alert", 22)),
         h("h2", {
           id: "dialog-title",
-          text: relink ? "Relink this Dropbox account?" : "Unlink this Dropbox account?",
+          text: relink ? `Relink this ${provider} account?` : `Unlink this ${provider} account?`,
         }),
         h("p", {
           text: relink
-            ? "Maestral will stop sync, clear its index, and ask you to connect Dropbox again. Your local files stay in place."
+            ? `Maestral will stop sync, clear its index, and ask you to connect ${provider} again. Your local files stay in place.`
             : "Maestral will stop sync and clear its index. Your local files stay in place.",
         }),
         h(
@@ -1483,6 +1597,7 @@ export class MaestralApp {
 
   private renderFileActionDialog(state: FileActionDialog): HTMLDialogElement {
     const cancel = () => this.closeFileActionDialog();
+    const provider = providerLabel(this.requireSnapshot().provider);
     const commonAttributes = {
       className: "dialog-layer",
       "aria-labelledby": "file-action-dialog-title",
@@ -1516,8 +1631,8 @@ export class MaestralApp {
           }),
           h("p", {
             text: multiple
-              ? "Maestral will remove the local copies. The items will stay in Dropbox."
-              : "Maestral will remove the local copy. The item will stay in Dropbox.",
+              ? `Maestral will remove the local copies. The items will stay in ${provider}.`
+              : `Maestral will remove the local copy. The item will stay in ${provider}.`,
           }),
           this.renderFileActionItems(
             state.request.items.map((item) => ({ item, detail: item.providerPath })),
@@ -1571,11 +1686,11 @@ export class MaestralApp {
 
     const heading = isShare
       ? multiple
-        ? "Share Dropbox items"
-        : "Share Dropbox item"
+        ? `Share ${provider} items`
+        : `Share a ${provider} item`
       : multiple
-        ? "Copy Dropbox links"
-        : "Copy Dropbox link";
+        ? `Copy ${provider} links`
+        : `Copy a ${provider} link`;
     return h(
       "dialog",
       commonAttributes,
@@ -1694,8 +1809,8 @@ export class MaestralApp {
     );
   }
 
-  private fileActionRootId(): string {
-    return `dropbox:${this.api.configName}`;
+  private fileActionRootId(provider: StorageProvider): string {
+    return `${provider}:${this.api.configName}`;
   }
 
   private syncFileActionRoot(): Promise<void> {
@@ -1708,10 +1823,10 @@ export class MaestralApp {
     ) {
       return this.fileActionRoots.sync(null);
     }
-    const rootId = this.fileActionRootId();
+    const rootId = this.fileActionRootId(snapshot.provider);
     return this.fileActionRoots.sync({
       rootId,
-      provider: "dropbox",
+      provider: snapshot.provider,
       configName: this.api.configName,
       localPath: snapshot.dropbox_path,
       ignoreSymlinks: snapshot.ignore_symlinks,
@@ -1719,7 +1834,10 @@ export class MaestralApp {
   }
 
   private enqueueFileAction(request: FileActionRequest): void {
-    if (request.provider !== "dropbox" || request.configName !== this.api.configName) return;
+    if (
+      (request.provider !== "dropbox" && request.provider !== "google_drive") ||
+      request.configName !== this.api.configName
+    ) return;
     if (this.seenFileActionIds.has(request.requestId)) return;
     if (this.fileActionQueue.length >= 128) {
       void showMainWindow();
@@ -1751,7 +1869,13 @@ export class MaestralApp {
     try {
       if (this.snapshot.setup_phase !== "complete") {
         await showMainWindow();
-        this.showToast("Finish Dropbox setup before you use file-manager actions", "error");
+        this.showToast(
+          `Finish ${providerLabel(this.snapshot.provider)} setup before you use file-manager actions`,
+          "error",
+        );
+        return;
+      }
+      if (request.provider !== this.snapshot.provider) {
         return;
       }
       switch (request.action) {
@@ -1781,6 +1905,7 @@ export class MaestralApp {
     request: FileActionRequest,
     intent: "share" | "copy",
   ): Promise<void> {
+    const provider = providerLabel(this.requireSnapshot().provider);
     const state: Extract<FileActionDialog, { kind: "links" }> = {
       kind: "links",
       intent,
@@ -1807,8 +1932,10 @@ export class MaestralApp {
         const links = state.resolutions.map((resolution) => resolution.link!);
         await copyText(linkText(links));
         const noun = links.length === 1 ? "link" : "links";
-        if (this.notificationsGranted) notify(`Dropbox ${noun} copied`, `${links.length} ${noun} copied.`);
-        this.showToast(`Dropbox ${noun} copied`, "success");
+        if (this.notificationsGranted) {
+          notify(`${provider} ${noun} copied`, `${links.length} ${noun} copied.`);
+        }
+        this.showToast(`${provider} ${noun} copied`, "success");
         return;
       }
     } catch (error) {
@@ -1833,15 +1960,22 @@ export class MaestralApp {
     state.error = "";
     this.render();
     try {
+      const provider = providerLabel(this.requireSnapshot().provider);
       const resolutions = [...state.resolutions];
       if (createMissing) {
-        if (state.intent !== "share") throw new Error("Copy Dropbox link cannot create a link");
+        if (state.intent !== "share") {
+          throw new Error(`Copy ${provider} link cannot create a link`);
+        }
         for (let index = 0; index < resolutions.length; index += 1) {
           const resolution = resolutions[index]!;
           if (resolution.link) continue;
           const created = await this.api.createPublicSharedLink(resolution.item.providerPath);
           const exact = usableDirectLink([created], resolution.item.providerPath);
-          if (!exact) throw new Error(`Dropbox did not return a direct link for ${resolution.item.providerPath}`);
+          if (!exact) {
+            throw new Error(
+              `${provider} did not return a direct link for ${resolution.item.providerPath}`,
+            );
+          }
           resolutions[index] = { ...resolution, link: exact };
           state.resolutions = [...resolutions];
         }
@@ -1850,14 +1984,17 @@ export class MaestralApp {
       const links = resolutions.flatMap((resolution) =>
         resolution.link ? [resolution.link] : [],
       );
-      if (links.length === 0) throw new Error("No direct Dropbox links are available");
+      if (links.length === 0) throw new Error(`No direct ${provider} links are available`);
       const text = linkText(links);
       if (state.intent === "copy") {
         await copyText(text);
-        this.showToast(links.length === 1 ? "Dropbox link copied" : "Dropbox links copied", "success");
+        this.showToast(
+          links.length === 1 ? `${provider} link copied` : `${provider} links copied`,
+          "success",
+        );
       } else {
         const result = await shareText(
-          links.length === 1 ? actionItemName(resolutions[0]!.item) : "Dropbox items",
+          links.length === 1 ? actionItemName(resolutions[0]!.item) : `${provider} items`,
           text,
         );
         if (result === "cancelled") {
@@ -2010,24 +2147,46 @@ export class MaestralApp {
     });
   }
 
+  private selectStorageProvider(provider: StorageProvider): void {
+    if (provider === this.selectedProvider) return;
+    this.selectedProvider = provider;
+    this.providerSelectionDirty = true;
+    this.authCode = "";
+    this.authOpened = false;
+    this.render();
+  }
+
   private async openDropboxAuth(): Promise<void> {
     await this.perform("auth-url", async () => {
-      const url = await this.api.getAuthUrl();
-      await openExternalUrl(url);
-      this.authOpened = true;
-      this.render();
+      await openProviderAuth(this.api, "dropbox", async (url) => {
+        await openExternalUrl(url);
+        this.authOpened = true;
+        this.render();
+      });
     });
   }
 
   private async linkAccount(): Promise<void> {
-    if (!this.authCode) {
+    const provider = this.selectedProvider;
+    const label = providerLabel(provider);
+    if (providerUsesAuthCode(provider) && !this.authCode) {
       this.showToast("Paste the authorisation code from Dropbox", "error");
       return;
     }
     await this.perform("link", async () => {
-      const result = await this.api.link(this.authCode, this.allowPlaintextKeyring);
-      if (result === 1) throw new Error("Dropbox did not accept that code");
-      if (result === 2) throw new Error("Dropbox could not be reached");
+      const result = await linkProviderAccount(
+        this.api,
+        provider,
+        this.authCode,
+        this.allowPlaintextKeyring,
+        async (url) => {
+          await openExternalUrl(url);
+          this.authOpened = true;
+          this.render();
+        },
+      );
+      if (result === 1) throw new Error(`${label} did not accept the authorisation`);
+      if (result === 2) throw new Error(`${label} could not be reached`);
       await this.refreshSnapshot();
     });
   }
@@ -2049,8 +2208,9 @@ export class MaestralApp {
       this.render();
       return;
     }
-    if (looksLikeOfficialDropboxFolder(path)) {
-      this.localPathError = "Choose a folder that the official Dropbox app does not use.";
+    const provider = this.requireSnapshot().provider;
+    if (provider === "dropbox" && looksLikeOfficialDropboxFolder(path)) {
+      this.localPathError = `Choose a folder that the official ${providerLabel(provider)} app does not use.`;
       this.render();
       return;
     }
@@ -2310,6 +2470,7 @@ export class MaestralApp {
   }
 
   private async confirmUnlink(relink: boolean): Promise<void> {
+    const provider = providerLabel(this.requireSnapshot().provider);
     await this.perform("unlink", async () => {
       await this.api.unlink();
       this.dialogMode = null;
@@ -2318,7 +2479,7 @@ export class MaestralApp {
       this.folders = [];
       this.selectiveSyncDraft = null;
       await this.refreshSnapshot();
-      if (!relink) this.showToast("Dropbox account unlinked", "success");
+      if (!relink) this.showToast(`${provider} account unlinked`, "success");
     });
   }
 
@@ -2475,7 +2636,12 @@ function statusPresentation(snapshot: AppSnapshot): {
     return { label: "Sync paused", detail: "Your files will not change until you resume sync.", tone: "warning", icon: icon("pause", 24) };
   }
   if (!snapshot.connected) {
-    return { label: "Dropbox is offline", detail: "Maestral will try again when the connection returns.", tone: "warning", icon: icon("refresh", 24) };
+    return {
+      label: `${providerLabel(snapshot.provider)} is offline`,
+      detail: "Maestral will try again when the connection returns.",
+      tone: "warning",
+      icon: icon("refresh", 24),
+    };
   }
   const active = deriveActiveSync(snapshot.activity);
   if (active.itemCount > 0 || /sync|upload|download/i.test(snapshot.status)) {

@@ -5,6 +5,7 @@ const REQUIRED_METHODS = [
   "get_app_snapshot",
   "wait_for_sync_events",
   "status_change_longpoll",
+  "set_provider",
   "get_auth_url",
   "link",
   "create_dropbox_directory",
@@ -36,6 +37,7 @@ const REQUIRED_WRITABLE_PROPERTIES = [
 
 export type ConnectionState = "connecting" | "connected" | "disconnected";
 export type SetupPhase = "link" | "folder" | "selective_sync" | "complete";
+export type StorageProvider = "dropbox" | "google_drive";
 export type SyncDirection = "up" | "down";
 export type SelectiveSyncMode = "exclude" | "include";
 export type SelectiveSyncStatus = "included" | "partially included" | "excluded";
@@ -88,6 +90,7 @@ export interface SyncIssue {
 export interface AppSnapshot {
   config_name: string;
   version: string;
+  provider: StorageProvider;
   status: string;
   pending_link: boolean;
   pending_dropbox_folder: boolean;
@@ -248,6 +251,11 @@ function selectiveSyncMode(value: unknown): SelectiveSyncMode {
   throw new TypeError("The selective-sync mode is not valid");
 }
 
+function storageProvider(value: unknown): StorageProvider {
+  if (value === "dropbox" || value === "google_drive") return value;
+  throw new TypeError("The storage provider is not valid");
+}
+
 export function parseSelectiveSyncStatus(value: unknown): SelectiveSyncStatus {
   if (value === "included" || value === "partially included" || value === "excluded") {
     return value;
@@ -328,6 +336,7 @@ export function parseSnapshot(value: unknown): AppSnapshot {
   return {
     config_name: string(raw.config_name, "maestral"),
     version: string(raw.version),
+    provider: storageProvider(raw.provider),
     status: string(raw.status, "Disconnected"),
     pending_link: pendingLink,
     pending_dropbox_folder: pendingFolder,

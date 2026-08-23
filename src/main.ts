@@ -11,10 +11,12 @@ async function daemonApi(): Promise<DaemonApi> {
   if (import.meta.env.DEV && parameters.has("demo")) {
     const { MockDaemonApi } = await import("./api/mock");
     const setup = parameters.get("setup");
+    const provider = parameters.get("provider");
     return new MockDaemonApi(
       setup === "link" || setup === "folder" || setup === "selective_sync" ? setup : "complete",
       parameters.has("syncing"),
       parameters.has("missing-root"),
+      provider === "google_drive" ? provider : "dropbox",
     );
   }
   return new TauriDaemonApi();

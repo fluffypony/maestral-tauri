@@ -721,6 +721,11 @@ code {
   border-radius: 0.72rem;
   background: var(--surface);
   cursor: pointer;
+  transition: transform 120ms var(--ease-out), background-color 160ms ease, border-color 160ms ease;
+}
+
+.selective-mode-option:active {
+  transform: scale(0.985);
 }
 
 .selective-mode-option:has(input:checked) {
@@ -756,6 +761,30 @@ code {
   color: var(--text-secondary);
   font-size: 0.73rem;
   line-height: 1.4;
+}
+
+.provider-control {
+  margin-bottom: 1.2rem;
+}
+
+.provider-auth {
+  padding-top: 1.15rem;
+  border-top: 1px solid var(--line);
+}
+
+.provider-auth > p {
+  margin: 0.28rem 0 0.85rem;
+  color: var(--text-secondary);
+  font-size: 0.82rem;
+}
+
+.provider-auth .provider-auth-note {
+  margin: 0;
+  padding: 0.72rem 0.8rem;
+  border-radius: 0.62rem;
+  background: var(--surface-soft);
+  color: var(--text-secondary);
+  font-size: 0.76rem;
 }
 
 .selective-tools,
@@ -1579,6 +1608,7 @@ code {
   }
 
   .button,
+  .selective-mode-option,
   .usage-fill,
   .event-progress span,
   .switch-track::after,

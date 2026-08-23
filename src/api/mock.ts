@@ -5,11 +5,13 @@ import type {
   SelectiveSyncMode,
   SelectiveSyncStatus,
   SharedLink,
+  StorageProvider,
   SyncEventPage,
   TrayUpdate,
 } from "./contracts";
 import {
   directSharedLinkParams,
+  linkParams,
   publicSharedLinkParams,
   type DaemonApi,
   type WritableProperty,
@@ -31,6 +33,7 @@ export class MockDaemonApi implements DaemonApi {
   private data: AppSnapshot = {
     config_name: "maestral",
     version: "2.0.0-dev",
+    provider: "dropbox",
     status: "Up to date",
     pending_link: false,
     pending_dropbox_folder: false,
@@ -98,7 +101,9 @@ export class MockDaemonApi implements DaemonApi {
     setupPhase: MockSetupPhase = "complete",
     syncing = false,
     missingRoot = false,
+    provider: StorageProvider = "dropbox",
   ) {
+    this.data.provider = provider;
     this.data.setup_phase = setupPhase;
     this.data.pending_link = setupPhase === "link";
     this.data.pending_dropbox_folder = setupPhase === "folder";
@@ -147,6 +152,7 @@ export class MockDaemonApi implements DaemonApi {
         "get_app_snapshot",
         "wait_for_sync_events",
         "status_change_longpoll",
+        "set_provider",
         "get_auth_url",
         "link",
         "create_dropbox_directory",
@@ -188,11 +194,20 @@ export class MockDaemonApi implements DaemonApi {
     return { cursor: this.cursor, events: [] };
   }
 
-  public async getAuthUrl(): Promise<string> {
-    return "https://www.dropbox.com/oauth2/authorize";
+  public async setProvider(provider: StorageProvider): Promise<void> {
+    this.calls.push({ method: "set_provider", params: { provider } });
+    this.data.provider = provider;
   }
 
-  public async link(): Promise<number> {
+  public async getAuthUrl(): Promise<string> {
+    this.calls.push({ method: "get_auth_url", params: undefined });
+    return this.data.provider === "dropbox"
+      ? "https://www.dropbox.com/oauth2/authorize"
+      : "http://127.0.0.1:53682/authorize/google";
+  }
+
+  public async link(code: string | null, allowPlaintextKeyring: boolean): Promise<number> {
+    this.calls.push({ method: "link", params: linkParams(code, allowPlaintextKeyring) });
     this.data.pending_link = false;
     this.data.pending_dropbox_folder = true;
     this.data.setup_phase = "folder";

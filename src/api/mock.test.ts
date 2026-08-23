@@ -2,6 +2,21 @@ import { describe, expect, it } from "vitest";
 import { MockDaemonApi } from "./mock";
 
 describe("mock daemon selective sync", () => {
+  it("selects Google Drive before its loopback link", async () => {
+    const daemon = new MockDaemonApi("link");
+
+    await daemon.setProvider("google_drive");
+    await expect(daemon.getAuthUrl()).resolves.toContain("127.0.0.1");
+    await daemon.link(null, false);
+
+    expect((await daemon.snapshot()).provider).toBe("google_drive");
+    expect(daemon.calls).toEqual([
+      { method: "set_provider", params: { provider: "google_drive" } },
+      { method: "get_auth_url", params: undefined },
+      { method: "link", params: { allow_plaintext_keyring: false } },
+    ]);
+  });
+
   it("replaces the mode and complete path set atomically", async () => {
     const daemon = new MockDaemonApi();
 

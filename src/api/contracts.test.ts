@@ -13,6 +13,7 @@ const requiredMethods = [
   "get_app_snapshot",
   "wait_for_sync_events",
   "status_change_longpoll",
+  "set_provider",
   "get_auth_url",
   "link",
   "create_dropbox_directory",
@@ -74,7 +75,7 @@ describe("daemon contracts", () => {
     ).toThrow(/selective_sync_mode/);
   });
 
-  it.each(["set_selective_sync", "selective_sync_status"])(
+  it.each(["set_provider", "set_selective_sync", "selective_sync_status"])(
     "requires the %s method",
     (missing) => {
       expect(() =>
@@ -123,6 +124,7 @@ describe("daemon contracts", () => {
     const snapshot = parseSnapshot({
       config_name: "maestral",
       version: "2.0.0",
+      provider: "google_drive",
       status: "Syncing",
       pending_link: false,
       pending_dropbox_folder: false,
@@ -168,6 +170,7 @@ describe("daemon contracts", () => {
     });
 
     expect(snapshot.setup_phase).toBe("selective_sync");
+    expect(snapshot.provider).toBe("google_drive");
     expect(snapshot.activity[0]?.direction).toBe("up");
     expect(snapshot.activity[0]?.status).toBe("done");
     expect(snapshot.selective_sync_mode).toBe("include");
@@ -190,6 +193,7 @@ describe("daemon contracts", () => {
 
   it.each(["set", "tuple", "frozenset"])("unwraps a tagged %s collection", (tag) => {
     const snapshot = parseSnapshot({
+      provider: "dropbox",
       selective_sync_mode: "exclude",
       selective_sync_paths: { __maestral_type__: tag, items: ["/Archive"] },
     });
@@ -197,9 +201,15 @@ describe("daemon contracts", () => {
   });
 
   it("rejects unknown selective-sync values", () => {
-    expect(() => parseSnapshot({ selective_sync_mode: "legacy" })).toThrow(/mode/);
+    expect(() => parseSnapshot({ provider: "dropbox", selective_sync_mode: "legacy" })).toThrow(/mode/);
     expect(() => parseSelectiveSyncStatus("mixed")).toThrow(/status/);
     expect(parseSelectiveSyncStatus("partially included")).toBe("partially included");
+  });
+
+  it("rejects an unknown storage provider", () => {
+    expect(() =>
+      parseSnapshot({ provider: "onedrive", selective_sync_mode: "exclude" }),
+    ).toThrow(/provider/);
   });
 
   it("keeps only folders from list_folder", () => {

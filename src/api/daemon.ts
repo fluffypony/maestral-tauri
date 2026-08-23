@@ -13,6 +13,7 @@ import {
   type SelectiveSyncMode,
   type SelectiveSyncStatus,
   type SharedLink,
+  type StorageProvider,
   type SyncEventPage,
   type TrayUpdate,
 } from "./contracts";
@@ -24,8 +25,9 @@ export interface DaemonApi {
   snapshot(): Promise<AppSnapshot>;
   waitForStatus(timeout?: number): Promise<boolean>;
   waitForEvents(cursor: number | null, timeout?: number): Promise<SyncEventPage>;
+  setProvider(provider: StorageProvider): Promise<void>;
   getAuthUrl(): Promise<string>;
-  link(code: string, allowPlaintextKeyring: boolean): Promise<number>;
+  link(code: string | null, allowPlaintextKeyring: boolean): Promise<number>;
   createDropboxDirectory(path: string): Promise<void>;
   listFolders(path: string): Promise<RemoteFolder[]>;
   setSelectiveSync(mode: SelectiveSyncMode, paths: readonly string[]): Promise<void>;
@@ -70,6 +72,15 @@ export function publicSharedLinkParams(path: string): Record<string, unknown> {
   };
 }
 
+export function linkParams(
+  code: string | null,
+  allowPlaintextKeyring: boolean,
+): Record<string, unknown> {
+  return code === null
+    ? { allow_plaintext_keyring: allowPlaintextKeyring }
+    : { code, allow_plaintext_keyring: allowPlaintextKeyring };
+}
+
 export class TauriDaemonApi implements DaemonApi {
   public readonly configName: string;
 
@@ -102,17 +113,18 @@ export class TauriDaemonApi implements DaemonApi {
     );
   }
 
+  public async setProvider(provider: StorageProvider): Promise<void> {
+    await this.call("set_provider", { provider });
+  }
+
   public async getAuthUrl(): Promise<string> {
     const result = await this.call("get_auth_url");
     if (typeof result !== "string") throw new TypeError("The auth URL is not valid");
     return result;
   }
 
-  public async link(code: string, allowPlaintextKeyring: boolean): Promise<number> {
-    const result = await this.call("link", {
-      code,
-      allow_plaintext_keyring: allowPlaintextKeyring,
-    });
+  public async link(code: string | null, allowPlaintextKeyring: boolean): Promise<number> {
+    const result = await this.call("link", linkParams(code, allowPlaintextKeyring));
     if (typeof result !== "number") throw new TypeError("The link result is not valid");
     return result;
   }
