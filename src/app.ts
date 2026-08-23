@@ -2930,7 +2930,7 @@ export class MaestralApp {
 
   private async installUpdate(): Promise<void> {
     try {
-      await installAppUpdate((downloaded, total) => {
+      await installAppUpdate(this.api.configName, (downloaded, total) => {
         this.update.progress = total && total > 0 ? downloaded / total : 0;
         this.render();
       });

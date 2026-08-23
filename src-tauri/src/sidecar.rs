@@ -3,9 +3,14 @@ use serde::Serialize;
 use serde_json::json;
 use std::collections::HashSet;
 use std::path::{Component, Path, PathBuf};
+use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_shell::{ShellExt, process::CommandEvent};
 use tokio::sync::Mutex;
+use tokio::time::{sleep, timeout};
+
+const DAEMON_UPDATE_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(10);
+const DAEMON_UPDATE_POLL_INTERVAL: Duration = Duration::from_millis(50);
 
 #[derive(Default)]
 pub struct SidecarState {
@@ -82,6 +87,29 @@ pub async fn ensure_daemon(
     });
 
     Ok(DaemonLaunchState::Started)
+}
+
+#[tauri::command]
+pub async fn shutdown_daemon_for_update(config_name: String) -> Result<(), String> {
+    rpc::validate_config_name(&config_name).map_err(|error| error.to_string())?;
+
+    match rpc::call(&config_name, "shutdown_daemon", None).await {
+        Ok(_) => {}
+        Err(error) if error.is_connection_error() => {}
+        Err(error) => return Err(error.to_string()),
+    }
+
+    timeout(DAEMON_UPDATE_SHUTDOWN_TIMEOUT, async {
+        loop {
+            match rpc::call(&config_name, "rpc.handshake", None).await {
+                Err(error) if error.is_connection_error() => return Ok(()),
+                Err(error) => return Err(error.to_string()),
+                Ok(_) => sleep(DAEMON_UPDATE_POLL_INTERVAL).await,
+            }
+        }
+    })
+    .await
+    .map_err(|_| "The Maestral daemon did not stop for the update".to_owned())?
 }
 
 fn packaged_cryptomator_launcher(app: &AppHandle) -> Result<Option<PathBuf>, String> {

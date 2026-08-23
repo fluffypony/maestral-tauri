@@ -84,16 +84,19 @@ export async function checkAppUpdate(): Promise<UpdateInfo | null> {
 }
 
 export async function installAppUpdate(
+  configName: string,
   onProgress: (downloaded: number, total: number | null) => void,
 ): Promise<void> {
   if (!pendingUpdate) throw new Error("Check for an update first");
   let downloaded = 0;
   let total: number | null = null;
-  await pendingUpdate.downloadAndInstall((event) => {
+  await pendingUpdate.download((event) => {
     if (event.event === "Started") total = event.data.contentLength ?? null;
     if (event.event === "Progress") downloaded += event.data.chunkLength;
     onProgress(downloaded, total);
   });
+  await invoke("shutdown_daemon_for_update", { configName });
+  await pendingUpdate.install();
   await relaunch();
 }
 

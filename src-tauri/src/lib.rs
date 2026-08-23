@@ -58,6 +58,7 @@ pub fn run() {
             file_actions::show_main_window,
             rpc::daemon_call,
             sidecar::ensure_daemon,
+            sidecar::shutdown_daemon_for_update,
             tray::update_tray,
         ])
         .run(tauri::generate_context!())
