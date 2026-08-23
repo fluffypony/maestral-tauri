@@ -214,7 +214,10 @@ export function buildWindowsFileActions({
   if (timestampUrl) signArguments.push("/tr", timestampUrl, "/td", "SHA256");
   signArguments.push(packagePath);
   runChecked(signTool, signArguments);
-  runChecked(signTool, ["verify", "/pa", "/v", packagePath]);
+  verifySignedPackage(signTool, packagePath, certificateThumbprint, {
+    allowUntrustedRoot: !release,
+    environment,
+  });
 
   const files = {
     dll: requiredFile(join(sparseStage, "MaestralExplorerCommand.dll")),
@@ -318,6 +321,67 @@ function xmlAttribute(value) {
     .replaceAll('"', "&quot;")
     .replaceAll("<", "&lt;")
     .replaceAll(">", "&gt;");
+}
+
+function verifySignedPackage(
+  signTool,
+  packagePath,
+  certificateThumbprint,
+  { allowUntrustedRoot, environment },
+) {
+  const strictVerification = spawnSync(signTool, ["verify", "/pa", "/v", packagePath], {
+    cwd: projectRoot,
+    env: environment,
+    encoding: "utf8",
+  });
+  if (strictVerification.error) throw strictVerification.error;
+  if (strictVerification.status === 0) {
+    if (strictVerification.stdout) process.stdout.write(strictVerification.stdout);
+    return;
+  }
+  if (!allowUntrustedRoot) {
+    if (strictVerification.stdout) process.stderr.write(strictVerification.stdout);
+    if (strictVerification.stderr) process.stderr.write(strictVerification.stderr);
+    throw new Error(`${signTool} failed with status ${strictVerification.status}`);
+  }
+
+  const script = [
+    "$signature = Get-AuthenticodeSignature -LiteralPath $env:MAESTRAL_VERIFY_PACKAGE",
+    "if (-not $signature.SignerCertificate) { [Console]::Error.WriteLine('The package has no signer certificate.'); exit 3 }",
+    "$actual = $signature.SignerCertificate.Thumbprint.Replace(' ', '').ToUpperInvariant()",
+    "if ($actual -ne $env:MAESTRAL_VERIFY_THUMBPRINT) { [Console]::Error.WriteLine('The package signer does not match the configured certificate.'); exit 4 }",
+    "if ($signature.Status -ne [System.Management.Automation.SignatureStatus]::UnknownError) { [Console]::Error.WriteLine(('The package signature has status {0}.' -f $signature.Status)); exit 5 }",
+    "$chain = [System.Security.Cryptography.X509Certificates.X509Chain]::new()",
+    "$chain.ChainPolicy.RevocationMode = [System.Security.Cryptography.X509Certificates.X509RevocationMode]::NoCheck",
+    "$null = $chain.Build($signature.SignerCertificate)",
+    "$statuses = @($chain.ChainStatus | ForEach-Object { $_.Status })",
+    "if ($statuses.Count -eq 0 -or @($statuses | Where-Object { $_ -ne [System.Security.Cryptography.X509Certificates.X509ChainStatusFlags]::UntrustedRoot }).Count -ne 0) { [Console]::Error.WriteLine('The local certificate has a failure other than an untrusted self-signed root.'); exit 6 }",
+  ].join("; ");
+  const localVerification = spawnSync(
+    "powershell.exe",
+    ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script],
+    {
+      cwd: projectRoot,
+      env: {
+        ...environment,
+        MAESTRAL_VERIFY_PACKAGE: packagePath,
+        MAESTRAL_VERIFY_THUMBPRINT: certificateThumbprint,
+      },
+      encoding: "utf8",
+    },
+  );
+  if (localVerification.error) throw localVerification.error;
+  if (localVerification.status !== 0) {
+    if (strictVerification.stdout) process.stderr.write(strictVerification.stdout);
+    if (strictVerification.stderr) process.stderr.write(strictVerification.stderr);
+    throw new Error(
+      localVerification.stderr.trim() ||
+        `PowerShell failed to verify the local package with status ${localVerification.status}`,
+    );
+  }
+  process.stdout.write(
+    "Verified the local package signature and signer; its self-signed root is not trusted.\n",
+  );
 }
 
 function requiredFile(path) {
