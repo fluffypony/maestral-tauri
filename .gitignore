@@ -3,6 +3,7 @@ dist/
 src-tauri/target/
 src-tauri/gen/
 src-tauri/binaries/maestral-ng-*
+src-tauri/binaries/maestral-smart-sync-*
 !.gitkeep
 .DS_Store
 *.log

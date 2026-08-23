@@ -190,6 +190,19 @@ function materializeSymlinks(directory) {
   }
 }
 
+function makePackageTreeWritable(directory) {
+  for (const entry of readdirSync(directory, { withFileTypes: true })) {
+    const path = resolve(directory, entry.name);
+    const metadata = lstatSync(path);
+    if (metadata.isDirectory()) {
+      chmodSync(path, metadata.mode | 0o700);
+      makePackageTreeWritable(path);
+    } else {
+      chmodSync(path, metadata.mode | 0o600);
+    }
+  }
+}
+
 export function buildCryptomatorSidecar(options = {}) {
   const environment = options.environment ?? process.env;
   const target = options.target ?? environment.MAESTRAL_TARGET_TRIPLE ?? hostTriple();
@@ -266,6 +279,7 @@ export function buildCryptomatorSidecar(options = {}) {
     );
     if (!existsSync(appImage)) throw new Error(`jpackage did not create ${appImage}`);
     materializeSymlinks(appImage);
+    makePackageTreeWritable(appImage);
     if (process.platform === "darwin") {
       signMacImage(appImage, options.signingIdentity);
     } else if (process.platform === "win32" && options.sign) {

@@ -52,6 +52,9 @@ pub async fn ensure_daemon(
     if let Some(launcher) = packaged_cryptomator_launcher(&app)? {
         command = command.env("MAESTRAL_CRYPTOMATOR_SIDECAR", launcher);
     }
+    if let Some(adapter) = packaged_smart_sync_adapter()? {
+        command = command.env("MAESTRAL_SMART_SYNC_ADAPTER", adapter);
+    }
     let (mut events, _child) = command
         .spawn()
         .map_err(|error| format!("Could not start the Maestral daemon: {error}"))?;
@@ -85,22 +88,58 @@ fn packaged_cryptomator_launcher(app: &AppHandle) -> Result<Option<PathBuf>, Str
     let Some(relative) = option_env!("MAESTRAL_CRYPTOMATOR_LAUNCHER") else {
         return Ok(None);
     };
-    let relative = Path::new(relative);
-    if !is_safe_resource_path(relative) {
-        return Err("The packaged Cryptomator launcher path is invalid".to_owned());
+    packaged_resource_file(app, relative, "Cryptomator sidecar")
+}
+
+fn packaged_smart_sync_adapter() -> Result<Option<PathBuf>, String> {
+    if smart_sync_is_disabled_by_package(Path::new("/.flatpak-info")) {
+        return Ok(None);
     }
+    let Some(relative) = option_env!("MAESTRAL_SMART_SYNC_ADAPTER") else {
+        return Ok(None);
+    };
+    let executable_root = std::env::current_exe()
+        .map_err(|error| format!("Could not locate the application executable: {error}"))?
+        .parent()
+        .map(Path::to_path_buf)
+        .ok_or_else(|| "The application executable has no parent directory".to_owned())?;
+    packaged_file_below(executable_root, relative, "Smart Sync adapter")
+}
+
+fn smart_sync_is_disabled_by_package(flatpak_marker: &Path) -> bool {
+    flatpak_marker.is_file()
+}
+
+fn packaged_resource_file(
+    app: &AppHandle,
+    relative: &str,
+    description: &str,
+) -> Result<Option<PathBuf>, String> {
     let resource_root = app
         .path()
         .resource_dir()
-        .map_err(|error| format!("Could not locate application resources: {error}"))?
+        .map_err(|error| format!("Could not locate application resources: {error}"))?;
+    packaged_file_below(resource_root, relative, description)
+}
+
+fn packaged_file_below(
+    root: PathBuf,
+    relative: &str,
+    description: &str,
+) -> Result<Option<PathBuf>, String> {
+    let relative = Path::new(relative);
+    if !is_safe_resource_path(relative) {
+        return Err(format!("The packaged {description} path is invalid"));
+    }
+    let resource_root = root
         .canonicalize()
-        .map_err(|error| format!("Could not resolve application resources: {error}"))?;
+        .map_err(|error| format!("Could not resolve the application path: {error}"))?;
     let launcher = resource_root
         .join(relative)
         .canonicalize()
-        .map_err(|error| format!("Could not locate the Cryptomator sidecar: {error}"))?;
+        .map_err(|error| format!("Could not locate the {description}: {error}"))?;
     if !launcher.starts_with(&resource_root) || !launcher.is_file() {
-        return Err("The packaged Cryptomator launcher is unsafe".to_owned());
+        return Err(format!("The packaged {description} is unsafe"));
     }
     Ok(Some(launcher))
 }
@@ -114,15 +153,28 @@ fn is_safe_resource_path(path: &Path) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::is_safe_resource_path;
+    use super::{is_safe_resource_path, smart_sync_is_disabled_by_package};
     use std::path::Path;
 
     #[test]
-    fn cryptomator_launcher_must_stay_below_resources() {
+    fn packaged_files_must_stay_below_their_base_directory() {
         assert!(is_safe_resource_path(Path::new(
             "cryptomator/runtime/bin/maestral-cryptomator-sidecar"
         )));
+        assert!(is_safe_resource_path(Path::new(
+            "maestral-smart-sync-macos"
+        )));
         assert!(!is_safe_resource_path(Path::new("../outside")));
         assert!(!is_safe_resource_path(Path::new("/tmp/launcher")));
+    }
+
+    #[test]
+    fn flatpak_packages_disable_smart_sync() {
+        let temp = tempfile::tempdir().unwrap();
+        let marker = temp.path().join(".flatpak-info");
+
+        assert!(!smart_sync_is_disabled_by_package(&marker));
+        std::fs::write(&marker, "[Application]\n").unwrap();
+        assert!(smart_sync_is_disabled_by_package(&marker));
     }
 }

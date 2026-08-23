@@ -110,6 +110,11 @@ function architectureArgs(target) {
   return [];
 }
 
+export function pyinstallerSigningArgs(target, signingIdentity) {
+  if (!target.endsWith("-apple-darwin") || !signingIdentity?.trim()) return [];
+  return ["--codesign-identity", signingIdentity.trim()];
+}
+
 export function buildSidecar(options = {}) {
   const target = options.target ?? process.env.MAESTRAL_TARGET_TRIPLE ?? hostTriple();
   if (!/^[A-Za-z0-9_.-]+$/.test(target)) throw new Error(`Invalid Rust target: ${target}`);
@@ -124,6 +129,8 @@ export function buildSidecar(options = {}) {
   const buildRoot = resolve(projectRoot, "src-tauri", "target", "sidecar", target);
   const venv = resolve(buildRoot, "venv");
   const python = options.python ?? process.env.MAESTRAL_PYTHON ?? "python3";
+  const signingIdentity =
+    options.signingIdentity ?? process.env.APPLE_SIGNING_IDENTITY?.trim();
   assertPythonCanBuild(target, python);
   const venvPython = venvExecutable(venv, "python");
   const pyinstaller = venvExecutable(venv, "pyinstaller");
@@ -168,6 +175,7 @@ export function buildSidecar(options = {}) {
     "--collect-submodules",
     "watchdog.observers",
     ...architectureArgs(target),
+    ...pyinstallerSigningArgs(target, signingIdentity),
     resolve(projectRoot, "scripts", "maestral-sidecar.py"),
   ]);
 

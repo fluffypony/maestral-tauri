@@ -11,6 +11,7 @@
     "sidecar:build": "node scripts/build-sidecar.mjs",
     "sidecar:stage": "node scripts/stage-sidecar.mjs",
     "cryptomator:build": "node scripts/build-cryptomator-sidecar.mjs",
+    "smart-sync:build": "node scripts/build-smart-sync-adapter.mjs",
     "bundle:local": "node scripts/build-local-bundle.mjs",
     "release:build": "node scripts/build-release.mjs",
     "flatpak:build": "node scripts/build-flatpak.mjs",

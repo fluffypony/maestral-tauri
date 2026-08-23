@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { pythonPlatformArchitecture, targetArchitecture } from "./build-sidecar.mjs";
+import {
+  pyinstallerSigningArgs,
+  pythonPlatformArchitecture,
+  targetArchitecture,
+} from "./build-sidecar.mjs";
 
 describe("sidecar target safety", () => {
   it("maps Rust targets", () => {
@@ -19,5 +23,19 @@ describe("sidecar target safety", () => {
     expect(pythonPlatformArchitecture("linux-aarch64", 64)).toBe("arm64");
     expect(pythonPlatformArchitecture("linux-i686", 32)).toBe("x86");
   });
-});
 
+  it("signs every embedded macOS binary with the package identity", () => {
+    expect(
+      pyinstallerSigningArgs(
+        "aarch64-apple-darwin",
+        "Developer ID Application: Maestral",
+      ),
+    ).toEqual(["--codesign-identity", "Developer ID Application: Maestral"]);
+    expect(
+      pyinstallerSigningArgs(
+        "x86_64-unknown-linux-gnu",
+        "Developer ID Application: Maestral",
+      ),
+    ).toEqual([]);
+  });
+});

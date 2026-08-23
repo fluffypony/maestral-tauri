@@ -5,6 +5,7 @@ import { isAbsolute, join, resolve } from "node:path";
 import { buildFinderExtension } from "./build-finder-extension.mjs";
 import { buildCryptomatorSidecar } from "./build-cryptomator-sidecar.mjs";
 import { buildSidecar } from "./build-sidecar.mjs";
+import { buildSmartSyncAdapter } from "./build-smart-sync-adapter.mjs";
 import { buildWindowsFileActions } from "./build-windows-file-actions.mjs";
 import { runPnpm } from "./run-pnpm.mjs";
 import { stageSidecar } from "./stage-sidecar.mjs";
@@ -31,6 +32,7 @@ if (inlineTargetArgument && !inlineTarget) {
 const argumentTarget = targetFlag >= 0 ? args[targetFlag + 1] : inlineTarget;
 const target = argumentTarget ?? process.env.MAESTRAL_TARGET_TRIPLE?.trim();
 const targetsMacos = target ? target.endsWith("-apple-darwin") : process.platform === "darwin";
+const targetsLinux = target ? target.includes("-linux-") : process.platform === "linux";
 const targetsWindows = target ? target.includes("-windows-") : process.platform === "win32";
 
 if (!["darwin", "linux", "win32"].includes(process.platform)) {
@@ -80,7 +82,10 @@ if (targetsMacos) {
   macosAppGroup = `${macosTeamId}.org.getmaestral.maestral`;
 }
 
-const sidecar = buildSidecar({ target });
+const sidecar = buildSidecar({
+  signingIdentity: targetsMacos ? process.env.APPLE_SIGNING_IDENTITY.trim() : null,
+  target,
+});
 await stageSidecar(sidecar.executable, sidecar.target);
 const cryptomator = buildCryptomatorSidecar({
   target: sidecar.target,
@@ -98,6 +103,7 @@ const buildEnvironment = {
   MAESTRAL_CRYPTOMATOR_LAUNCHER: cryptomator.launcher,
 };
 let temporaryDirectory = null;
+let smartSync = null;
 
 try {
   if (targetsMacos) {
@@ -110,6 +116,11 @@ try {
       signingIdentity: process.env.APPLE_SIGNING_IDENTITY.trim(),
       target,
     });
+    smartSync = buildSmartSyncAdapter({
+      groupId: macosAppGroup,
+      signingIdentity: process.env.APPLE_SIGNING_IDENTITY.trim(),
+      target: sidecar.target,
+    });
     buildEnvironment.MAESTRAL_MACOS_APP_GROUP_ID = macosAppGroup;
     releaseArgs.push(
       "--features",
@@ -121,20 +132,29 @@ try {
             entitlements: entitlementsPath,
             files: {
               "PlugIns/MaestralFinderSync.appex": finderExtensionPath,
+              "PlugIns/MaestralSmartSyncFileProvider.appex": smartSync.extension,
             },
           },
         },
       }),
     );
+  } else if (targetsLinux) {
+    smartSync = buildSmartSyncAdapter({ target: sidecar.target });
+  }
+  if (smartSync) {
+    buildEnvironment.MAESTRAL_SMART_SYNC_ADAPTER = smartSync.relativePath;
   }
   const fileActionBundle = fileActions?.config.bundle ?? {};
+  const smartSyncBundle = smartSync?.config.bundle ?? {};
   releaseArgs.push(
     "--config",
     JSON.stringify({
       bundle: {
+        ...smartSyncBundle,
         ...fileActionBundle,
         resources: {
           ...cryptomator.config.bundle.resources,
+          ...(smartSync?.config.bundle.resources ?? {}),
           ...(fileActionBundle.resources ?? {}),
         },
       },
@@ -243,6 +263,74 @@ function verifyMacosBundle(appPath, groupId, teamId) {
   }
   if (!extensionEntitlements.includes("<key>com.apple.security.app-sandbox</key>")) {
     throw new Error("The Finder extension is not sandboxed.");
+  }
+
+  const smartSyncController = join(
+    appPath,
+    "Contents",
+    "MacOS",
+    "maestral-smart-sync-macos",
+  );
+  if (!existsSync(smartSyncController)) {
+    throw new Error(`The Smart Sync controller is missing: ${smartSyncController}`);
+  }
+  const controllerSignature = runChecked("codesign", [
+    "--display",
+    "--verbose=4",
+    smartSyncController,
+  ]);
+  if (!controllerSignature.includes(`TeamIdentifier=${teamId}`)) {
+    throw new Error(`The Smart Sync controller is not signed by Apple team ${teamId}.`);
+  }
+  if (!controllerSignature.includes("Authority=Developer ID Application:")) {
+    throw new Error("The Smart Sync controller has no Developer ID Application signature.");
+  }
+  const controllerEntitlements = runChecked("codesign", [
+    "--display",
+    "--entitlements",
+    "-",
+    "--xml",
+    smartSyncController,
+  ]);
+  if (!controllerEntitlements.includes(`<string>${groupId}</string>`)) {
+    throw new Error(`The Smart Sync controller does not claim the ${groupId} App Group.`);
+  }
+  if (controllerEntitlements.includes("<key>com.apple.security.app-sandbox</key>")) {
+    throw new Error("The Smart Sync controller must remain outside the App Sandbox.");
+  }
+
+  const smartSyncExtension = join(
+    appPath,
+    "Contents",
+    "PlugIns",
+    "MaestralSmartSyncFileProvider.appex",
+  );
+  if (!existsSync(smartSyncExtension)) {
+    throw new Error(`The Smart Sync extension is missing: ${smartSyncExtension}`);
+  }
+  const smartSyncExtensionSignature = runChecked("codesign", [
+    "--display",
+    "--verbose=4",
+    smartSyncExtension,
+  ]);
+  if (!smartSyncExtensionSignature.includes(`TeamIdentifier=${teamId}`)) {
+    throw new Error(`The Smart Sync extension is not signed by Apple team ${teamId}.`);
+  }
+  if (!smartSyncExtensionSignature.includes("Authority=Developer ID Application:")) {
+    throw new Error("The Smart Sync extension has no Developer ID Application signature.");
+  }
+  const smartSyncExtensionEntitlements = runChecked("codesign", [
+    "--display",
+    "--entitlements",
+    "-",
+    "--xml",
+    smartSyncExtension,
+  ]);
+  if (!smartSyncExtensionEntitlements.includes(`<string>${groupId}</string>`)) {
+    throw new Error(`The Smart Sync extension does not claim the ${groupId} App Group.`);
+  }
+  if (!smartSyncExtensionEntitlements.includes("<key>com.apple.security.app-sandbox</key>")) {
+    throw new Error("The Smart Sync extension is not sandboxed.");
   }
 }
 
