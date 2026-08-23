@@ -6,6 +6,7 @@ import type {
   SelectiveSyncStatus,
   SharedLink,
   StorageProvider,
+  SyncMode,
   SyncEventPage,
   TrayUpdate,
 } from "./contracts";
@@ -51,6 +52,16 @@ export class MockDaemonApi implements DaemonApi {
     account: { display_name: "Avery Morgan", email: "avery@example.com" },
     space_usage: { used: 8_420_000_000, allocated: 20_000_000_000 },
     dropbox_path: "/Users/avery/Dropbox (Maestral)",
+    sync_mode: "mirror",
+    virtual_files: {
+      backend: "macos-file-provider",
+      supported: true,
+      running: false,
+      connected: false,
+      items: 0,
+      pinned: 0,
+      error: "",
+    },
     selective_sync_mode: "exclude",
     selective_sync_paths: ["/photos/raw", "/archive"],
     ignore_symlinks: false,
@@ -299,6 +310,11 @@ export class MockDaemonApi implements DaemonApi {
     this.data.pending_dropbox_folder = false;
     this.data.pending_first_download = true;
     this.data.setup_phase = "selective_sync";
+  }
+
+  public async setSyncMode(mode: SyncMode): Promise<void> {
+    this.calls.push({ method: "set_sync_mode", params: { mode } });
+    this.data.sync_mode = mode;
   }
 
   public async listFolders(path: string): Promise<RemoteFolder[]> {

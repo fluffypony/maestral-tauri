@@ -6,6 +6,7 @@ import type {
   SelectiveSyncStatus,
   SharedLink,
   StorageProvider,
+  SyncMode,
   SyncEvent,
   SyncIssue,
 } from "./api/contracts";
@@ -148,6 +149,7 @@ export class MaestralApp {
   private vaultPasswordError = "";
   private allowPlaintextKeyring = false;
   private selectedLocalPath = "";
+  private selectedSyncMode: SyncMode = "mirror";
   private localPathError = "";
   private confirmedSeparateFolder = false;
   private autostart = false;
@@ -224,6 +226,7 @@ export class MaestralApp {
       this.handshakeInfo = await this.retryHandshake(generation);
       this.snapshot = await this.api.snapshot();
       this.selectedProvider = this.snapshot.provider;
+      this.selectedSyncMode = this.snapshot.sync_mode;
       this.providerSelectionDirty = false;
       this.selectedProtection = this.snapshot.encryption_enabled ? "cryptomator" : "standard";
       this.protectionSelectionDirty = false;
@@ -238,7 +241,12 @@ export class MaestralApp {
         this.showToast(`File-manager actions are unavailable: ${errorMessage(error)}`, "error");
       });
       void this.syncTray();
-      if (this.snapshot.setup_phase === "selective_sync") void this.loadRootFolders();
+      if (
+        this.snapshot.setup_phase === "selective_sync" &&
+        this.snapshot.sync_mode === "mirror"
+      ) {
+        void this.loadRootFolders();
+      }
       void this.pollStatus(generation);
       void this.pollEvents(generation);
       void this.drainFileActions();
@@ -264,6 +272,7 @@ export class MaestralApp {
     const snapshot = await this.api.snapshot();
     this.sendIssueNotifications(snapshot);
     this.snapshot = snapshot;
+    if (snapshot.pending_dropbox_folder) this.selectedSyncMode = snapshot.sync_mode;
     if (!this.providerSelectionDirty || snapshot.provider === this.selectedProvider) {
       this.selectedProvider = snapshot.provider;
       this.providerSelectionDirty = false;
@@ -428,6 +437,7 @@ export class MaestralApp {
     const snapshot = this.requireSnapshot();
     const phases = ["link", "encryption", "folder", "selective_sync"] as const;
     const step = Math.max(0, phases.indexOf(snapshot.setup_phase as (typeof phases)[number]));
+    const finalStep = this.selectedSyncMode === "virtual" ? "Start" : "Folders";
     const shell = h(
       "main",
       { className: "setup-shell" },
@@ -440,7 +450,7 @@ export class MaestralApp {
       h(
         "ol",
         { className: "setup-progress", "aria-label": "Setup progress" },
-        ...["Account", "Protection", "Local folder", "Folders"].map((label, index) =>
+        ...["Account", "Protection", "Local folder", finalStep].map((label, index) =>
           h(
             "li",
             {
@@ -457,7 +467,13 @@ export class MaestralApp {
     if (snapshot.setup_phase === "link") shell.append(this.renderLinkStep());
     if (snapshot.setup_phase === "encryption") shell.append(this.renderProtectionStep());
     if (snapshot.setup_phase === "folder") shell.append(this.renderFolderStep());
-    if (snapshot.setup_phase === "selective_sync") shell.append(this.renderSelectiveSetupStep());
+    if (snapshot.setup_phase === "selective_sync") {
+      shell.append(
+        snapshot.sync_mode === "virtual"
+          ? this.renderSmartSyncSetupStep()
+          : this.renderSelectiveSetupStep(),
+      );
+    }
     return shell;
   }
 
@@ -835,8 +851,10 @@ export class MaestralApp {
   }
 
   private renderFolderStep(): HTMLElement {
-    const provider = this.requireSnapshot().provider;
+    const snapshot = this.requireSnapshot();
+    const provider = snapshot.provider;
     const label = providerLabel(provider);
+    const smartSyncAvailable = snapshot.virtual_files.supported;
     const riskyPath =
       provider === "dropbox" && looksLikeOfficialDropboxFolder(this.selectedLocalPath);
     const pathInput = h("input", {
@@ -860,7 +878,11 @@ export class MaestralApp {
       () => void this.createLocalFolder(),
     );
     continueButton.disabled =
-      this.busyAction !== null || !this.selectedLocalPath || riskyPath || !this.confirmedSeparateFolder;
+      this.busyAction !== null ||
+      !this.selectedLocalPath ||
+      riskyPath ||
+      !this.confirmedSeparateFolder ||
+      (this.selectedSyncMode === "virtual" && !smartSyncAvailable);
 
     return h(
       "section",
@@ -869,8 +891,71 @@ export class MaestralApp {
       h("h1", { id: "setup-title", text: "Choose a separate local folder" }),
       h("p", {
         className: "lead",
-        text: `This folder will hold the ${label} files that Maestral downloads.`,
+        text: `Choose how ${label} files use disk space, then choose Maestral's folder.`,
       }),
+      h(
+        "fieldset",
+        { className: "selective-mode-control sync-mode-control" },
+        h("legend", { text: "Local file storage" }),
+        h(
+          "div",
+          { className: "selective-mode-options" },
+          h(
+            "label",
+            { className: "selective-mode-option" },
+            h("input", {
+              type: "radio",
+              name: "sync-mode",
+              value: "mirror",
+              checked: this.selectedSyncMode === "mirror",
+              disabled: this.busyAction !== null,
+              onchange: (event: Event) => {
+                if (checked(event)) {
+                  this.selectedSyncMode = "mirror";
+                  this.render();
+                }
+              },
+            }),
+            h(
+              "span",
+              {},
+              h("span", { className: "selective-mode-title", text: "Keep files downloaded" }),
+              h("span", {
+                className: "selective-mode-help",
+                text: "Store selected files on this computer and sync local changes.",
+              }),
+            ),
+          ),
+          h(
+            "label",
+            { className: `selective-mode-option${smartSyncAvailable ? "" : " disabled"}` },
+            h("input", {
+              type: "radio",
+              name: "sync-mode",
+              value: "virtual",
+              checked: this.selectedSyncMode === "virtual",
+              disabled: this.busyAction !== null || !smartSyncAvailable,
+              onchange: (event: Event) => {
+                if (checked(event)) {
+                  this.selectedSyncMode = "virtual";
+                  this.render();
+                }
+              },
+            }),
+            h(
+              "span",
+              {},
+              h("span", { className: "selective-mode-title", text: "Use Smart Sync" }),
+              h("span", {
+                className: "selective-mode-help",
+                text: smartSyncAvailable
+                  ? "Show all files, then download file content when you open or pin it."
+                  : "Smart Sync is not available on this system.",
+              }),
+            ),
+          ),
+        ),
+      ),
       h(
         "aside",
         { id: "folder-warning", className: "warning-panel" },
@@ -958,6 +1043,40 @@ export class MaestralApp {
     );
   }
 
+  private renderSmartSyncSetupStep(): HTMLElement {
+    const startButton = this.button(
+      this.busyAction === "start-sync" ? "Starting Smart Sync…" : "Start Smart Sync",
+      "primary",
+      () => void this.finishSetup(),
+    );
+    startButton.disabled = this.busyAction !== null;
+
+    return h(
+      "section",
+      { className: "setup-card", "aria-labelledby": "setup-title" },
+      h("p", { className: "eyebrow", text: "Step 4 of 4" }),
+      h("h1", { id: "setup-title", text: "Start Smart Sync" }),
+      h("p", {
+        className: "lead",
+        text: "All cloud files will appear in the Maestral folder without using their full disk space.",
+      }),
+      h(
+        "aside",
+        { className: "privacy-panel" },
+        icon("file", 20),
+        h(
+          "div",
+          {},
+          h("h2", { text: "Files download when you need them" }),
+          h("p", {
+            text: "Open a file to download its content. Pin files that must stay available without a network connection.",
+          }),
+        ),
+      ),
+      h("footer", { className: "setup-actions" }, startButton),
+    );
+  }
+
   private renderShell(): HTMLElement {
     return h(
       "div",
@@ -973,7 +1092,9 @@ export class MaestralApp {
     const nav: Array<{ id: Screen; label: string; icon: IconName; badge?: number }> = [
       { id: "activity", label: "Activity", icon: "activity" },
       { id: "issues", label: "Sync issues", icon: "alert", badge: issueCount },
-      { id: "selective", label: "Selective sync", icon: "folders" },
+      ...(snapshot.sync_mode === "mirror"
+        ? [{ id: "selective" as const, label: "Selective sync", icon: "folders" as const }]
+        : []),
       { id: "settings", label: "Settings", icon: "settings" },
     ];
     const aside = h(
@@ -2562,9 +2683,10 @@ export class MaestralApp {
       return;
     }
     await this.perform("folder", async () => {
+      await this.api.setSyncMode(this.selectedSyncMode);
       await this.api.createDropboxDirectory(path);
       await this.refreshSnapshot();
-      await this.loadRootFolders(true);
+      if (this.selectedSyncMode === "mirror") await this.loadRootFolders(true);
     });
   }
 
@@ -2573,7 +2695,9 @@ export class MaestralApp {
     const started = await this.perform(
       "start-sync",
       async () => {
-        if (draft) await this.api.setSelectiveSync(draft.mode, draft.paths);
+        if (this.requireSnapshot().sync_mode === "mirror" && draft) {
+          await this.api.setSelectiveSync(draft.mode, draft.paths);
+        }
         await this.api.startSync();
       },
       "Sync started",

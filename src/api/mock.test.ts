@@ -58,6 +58,21 @@ describe("mock daemon selective sync", () => {
     await expect(daemon.selectiveSyncStatus("/Photos")).resolves.toBe("excluded");
   });
 
+  it("selects Smart Sync before the local root is created", async () => {
+    const daemon = new MockDaemonApi("folder");
+
+    await daemon.setSyncMode("virtual");
+    await daemon.createDropboxDirectory("/Users/avery/Maestral");
+
+    const snapshot = await daemon.snapshot();
+    expect(snapshot.sync_mode).toBe("virtual");
+    expect(snapshot.setup_phase).toBe("selective_sync");
+    expect(daemon.calls).toContainEqual({
+      method: "set_sync_mode",
+      params: { mode: "virtual" },
+    });
+  });
+
   it("sets the symlink policy as a Boolean property", async () => {
     const daemon = new MockDaemonApi();
 

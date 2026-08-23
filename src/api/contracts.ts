@@ -14,6 +14,7 @@ const REQUIRED_METHODS = [
   "lock_encrypted_vault",
   "get_auth_url",
   "link",
+  "set_sync_mode",
   "create_dropbox_directory",
   "list_folder",
   "set_selective_sync",
@@ -49,6 +50,7 @@ const REQUIRED_WRITABLE_PROPERTIES = [
 export type ConnectionState = "connecting" | "connected" | "disconnected";
 export type SetupPhase = "link" | "encryption" | "folder" | "selective_sync" | "complete";
 export type StorageProvider = "dropbox" | "google_drive";
+export type SyncMode = "mirror" | "virtual";
 export type SyncDirection = "up" | "down";
 export type SelectiveSyncMode = "exclude" | "include";
 export type SelectiveSyncStatus = "included" | "partially included" | "excluded";
@@ -73,6 +75,16 @@ export interface AccountSummary {
 export interface SpaceUsage {
   used: number;
   allocated: number;
+}
+
+export interface VirtualFileSummary {
+  backend: string;
+  supported: boolean;
+  running: boolean;
+  connected: boolean;
+  items: number;
+  pinned: number;
+  error: string;
 }
 
 export interface SyncEvent {
@@ -117,6 +129,8 @@ export interface AppSnapshot {
   account: AccountSummary | null;
   space_usage: SpaceUsage | null;
   dropbox_path: string;
+  sync_mode: SyncMode;
+  virtual_files: VirtualFileSummary;
   selective_sync_mode: SelectiveSyncMode;
   selective_sync_paths: string[];
   ignore_symlinks: boolean;
@@ -272,6 +286,12 @@ function storageProvider(value: unknown): StorageProvider {
   throw new TypeError("The storage provider is not valid");
 }
 
+function syncMode(value: unknown): SyncMode {
+  if (value === undefined || value === "mirror") return "mirror";
+  if (value === "virtual") return "virtual";
+  throw new TypeError("The sync mode is not valid");
+}
+
 export function parseSelectiveSyncStatus(value: unknown): SelectiveSyncStatus {
   if (value === "included" || value === "partially included" || value === "excluded") {
     return value;
@@ -343,6 +363,7 @@ export function parseSnapshot(value: unknown): AppSnapshot {
   const pendingDownload = boolean(raw.pending_first_download);
   const encryptionEnabled = boolean(raw.encryption_enabled);
   const encryptionVaultReady = boolean(raw.encryption_vault_ready);
+  const virtualRaw = object(raw.virtual_files ?? {}, "Virtual files");
   const setupPhase: SetupPhase = pendingLink
     ? "link"
     : encryptionEnabled && !encryptionVaultReady
@@ -382,6 +403,16 @@ export function parseSnapshot(value: unknown): AppSnapshot {
         }
       : null,
     dropbox_path: string(raw.dropbox_path),
+    sync_mode: syncMode(raw.sync_mode),
+    virtual_files: {
+      backend: string(virtualRaw.backend, "unsupported"),
+      supported: boolean(virtualRaw.supported),
+      running: boolean(virtualRaw.running),
+      connected: boolean(virtualRaw.connected),
+      items: number(virtualRaw.items),
+      pinned: number(virtualRaw.pinned),
+      error: string(virtualRaw.error),
+    },
     selective_sync_mode: selectiveSyncMode(raw.selective_sync_mode),
     selective_sync_paths: array(raw.selective_sync_paths).filter(
       (item): item is string => typeof item === "string",

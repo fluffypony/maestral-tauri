@@ -14,6 +14,7 @@ import {
   type SelectiveSyncStatus,
   type SharedLink,
   type StorageProvider,
+  type SyncMode,
   type SyncEventPage,
   type TrayUpdate,
 } from "./contracts";
@@ -34,6 +35,7 @@ export interface DaemonApi {
   lockEncryptedVault(): Promise<void>;
   getAuthUrl(): Promise<string>;
   link(code: string | null, allowPlaintextKeyring: boolean): Promise<number>;
+  setSyncMode(mode: SyncMode): Promise<void>;
   createDropboxDirectory(path: string): Promise<void>;
   listFolders(path: string): Promise<RemoteFolder[]>;
   setSelectiveSync(mode: SelectiveSyncMode, paths: readonly string[]): Promise<void>;
@@ -170,6 +172,10 @@ export class TauriDaemonApi implements DaemonApi {
     const result = await this.call("link", linkParams(code, allowPlaintextKeyring));
     if (typeof result !== "number") throw new TypeError("The link result is not valid");
     return result;
+  }
+
+  public async setSyncMode(mode: SyncMode): Promise<void> {
+    await this.call("set_sync_mode", { mode });
   }
 
   public async createDropboxDirectory(path: string): Promise<void> {

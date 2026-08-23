@@ -728,6 +728,15 @@ code {
   transform: scale(0.985);
 }
 
+.selective-mode-option.disabled {
+  cursor: not-allowed;
+  opacity: 0.58;
+}
+
+.selective-mode-option.disabled:active {
+  transform: none;
+}
+
 .selective-mode-option:has(input:checked) {
   border-color: color-mix(in srgb, var(--accent) 52%, var(--line));
   background: var(--accent-soft);

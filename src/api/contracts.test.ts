@@ -22,6 +22,7 @@ const requiredMethods = [
   "lock_encrypted_vault",
   "get_auth_url",
   "link",
+  "set_sync_mode",
   "create_dropbox_directory",
   "list_folder",
   "set_selective_sync",
@@ -90,7 +91,7 @@ describe("daemon contracts", () => {
     ).toThrow(/selective_sync_mode/);
   });
 
-  it.each(["set_provider", "set_selective_sync", "selective_sync_status"])(
+  it.each(["set_provider", "set_sync_mode", "set_selective_sync", "selective_sync_status"])(
     "requires the %s method",
     (missing) => {
       expect(() =>
@@ -189,6 +190,16 @@ describe("daemon contracts", () => {
         fields: { display_name: "Avery Morgan", email: "avery@example.com" },
       },
       space_usage: { used: 25, allocated: 100 },
+      sync_mode: "virtual",
+      virtual_files: {
+        backend: "macos-file-provider",
+        supported: true,
+        running: false,
+        connected: false,
+        items: 12,
+        pinned: 3,
+        error: "",
+      },
       selective_sync_mode: "include",
       selective_sync_paths: {
         __maestral_type__: "set",
@@ -237,6 +248,13 @@ describe("daemon contracts", () => {
     expect(snapshot.ignore_symlinks).toBe(true);
     expect(snapshot.account?.email).toBe("avery@example.com");
     expect(snapshot.space_usage).toEqual({ used: 25, allocated: 100 });
+    expect(snapshot.sync_mode).toBe("virtual");
+    expect(snapshot.virtual_files).toMatchObject({
+      backend: "macos-file-provider",
+      supported: true,
+      items: 12,
+      pinned: 3,
+    });
     expect(snapshot.sync_errors[0]).toMatchObject({
       error_type: "SyncErrorEntry",
       title: "Could not sync",
@@ -293,6 +311,16 @@ describe("daemon contracts", () => {
     expect(() => parseSnapshot({ provider: "dropbox", selective_sync_mode: "legacy" })).toThrow(/mode/);
     expect(() => parseSelectiveSyncStatus("mixed")).toThrow(/status/);
     expect(parseSelectiveSyncStatus("partially included")).toBe("partially included");
+  });
+
+  it("rejects an unknown sync mode", () => {
+    expect(() =>
+      parseSnapshot({
+        provider: "dropbox",
+        sync_mode: "legacy",
+        selective_sync_mode: "exclude",
+      }),
+    ).toThrow(/sync mode/);
   });
 
   it("rejects an unknown storage provider", () => {
