@@ -1,6 +1,7 @@
 use serde::Deserialize;
 use std::sync::Mutex;
 use std::time::Duration;
+use tauri::image::Image;
 use tauri::menu::{Menu, MenuBuilder, MenuItem};
 use tauri::tray::TrayIconBuilder;
 use tauri::{App, AppHandle, Emitter, Manager, Wry};
@@ -49,6 +50,14 @@ pub struct TrayUpdate {
     daemon_available: bool,
     can_open_folder: bool,
     notifications_snoozed: bool,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum TrayIconTheme {
+    System,
+    Light,
+    Dark,
 }
 
 pub fn setup(app: &mut App) -> tauri::Result<()> {
@@ -227,6 +236,36 @@ pub fn update_tray(app: AppHandle, update: TrayUpdate) -> Result<(), String> {
         .map_err(to_string)
 }
 
+#[tauri::command]
+pub fn set_tray_icon_theme(app: AppHandle, theme: TrayIconTheme) -> Result<(), String> {
+    let tray = app
+        .tray_by_id("maestral")
+        .ok_or_else(|| "The Maestral tray icon is not available".to_owned())?;
+    let source = app
+        .default_window_icon()
+        .ok_or_else(|| "The Maestral tray icon image is not available".to_owned())?;
+    let (icon, template) = match theme {
+        TrayIconTheme::System => (source.clone().to_owned(), true),
+        TrayIconTheme::Light => (monochrome_icon(source, 255), false),
+        TrayIconTheme::Dark => (monochrome_icon(source, 0), false),
+    };
+    tray.set_icon_with_as_template(Some(icon), template)
+        .map_err(to_string)
+}
+
+fn monochrome_icon(source: &Image<'_>, shade: u8) -> Image<'static> {
+    let mut pixels = source.rgba().to_vec();
+    for pixel in pixels.chunks_exact_mut(4) {
+        let logo = pixel[0].min(pixel[1]).min(pixel[2]);
+        let coverage = u16::from(logo.saturating_sub(200)) * 255 / 55;
+        pixel[0] = shade;
+        pixel[1] = shade;
+        pixel[2] = shade;
+        pixel[3] = (u16::from(pixel[3]) * coverage / 255) as u8;
+    }
+    Image::new_owned(pixels, source.width(), source.height())
+}
+
 fn to_string(error: tauri::Error) -> String {
     error.to_string()
 }
@@ -247,5 +286,16 @@ mod tests {
         assert_eq!(state.config_name(), "maestral");
         state.set_config_name("work").unwrap();
         assert_eq!(state.config_name(), "work");
+    }
+
+    #[test]
+    fn creates_light_and_dark_tray_marks_from_the_logo() {
+        let source = Image::new(&[255, 255, 255, 255, 48, 140, 240, 255], 2, 1);
+
+        let light = monochrome_icon(&source, 255);
+        assert_eq!(light.rgba(), &[255, 255, 255, 255, 255, 255, 255, 0]);
+
+        let dark = monochrome_icon(&source, 0);
+        assert_eq!(dark.rgba(), &[0, 0, 0, 255, 0, 0, 0, 0]);
     }
 }

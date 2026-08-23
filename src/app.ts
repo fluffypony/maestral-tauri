@@ -37,6 +37,13 @@ import {
   type FileActionRequest,
 } from "./features/file-actions";
 import {
+  DEFAULT_TRAY_ICON_THEME,
+  parseTrayIconTheme,
+  readTrayIconTheme,
+  writeTrayIconTheme,
+  type TrayIconTheme,
+} from "./features/tray-theme";
+import {
   DEFAULT_REMOTE_VAULT_PATH,
   linkProviderAccount,
   looksLikeOfficialDropboxFolder,
@@ -65,6 +72,7 @@ import {
   revealPath,
   registerFileActionRoot,
   setAutostart,
+  setTrayIconTheme,
   shareText,
   showMainWindow,
   unregisterFileActionRoot,
@@ -153,6 +161,7 @@ export class MaestralApp {
   private localPathError = "";
   private confirmedSeparateFolder = false;
   private autostart = false;
+  private trayIconTheme: TrayIconTheme;
   private notificationsGranted = false;
   private appVersion = "";
   private dialogMode: DialogMode = null;
@@ -176,6 +185,11 @@ export class MaestralApp {
   public constructor(root: HTMLElement, api: DaemonApi) {
     this.root = root;
     this.api = api;
+    try {
+      this.trayIconTheme = readTrayIconTheme(window.localStorage);
+    } catch {
+      this.trayIconTheme = DEFAULT_TRAY_ICON_THEME;
+    }
   }
 
   public async start(): Promise<void> {
@@ -199,6 +213,7 @@ export class MaestralApp {
   }
 
   private async loadPlatformState(): Promise<void> {
+    void setTrayIconTheme(this.trayIconTheme).catch(() => undefined);
     const [autostart, granted, version] = await Promise.all([
       autostartEnabled().catch(() => false),
       notificationPermission().catch(() => false),
@@ -1674,6 +1689,17 @@ export class MaestralApp {
           this.autostart,
           (enabled) => void this.changeAutostart(enabled),
         ),
+        this.selectSetting(
+          "Tray icon colour",
+          "Choose an icon colour if the desktop panel does not detect its theme.",
+          this.trayIconTheme,
+          [
+            ["system", "Match the system"],
+            ["light", "Light icon"],
+            ["dark", "Dark icon"],
+          ],
+          (value) => void this.changeTrayIconTheme(parseTrayIconTheme(value)),
+        ),
         this.toggleSetting(
           "Native notifications",
           "Show completed downloads and sync problems.",
@@ -2864,6 +2890,33 @@ export class MaestralApp {
       this.autostart = previous;
       this.render();
       this.showToast(errorMessage(error), "error");
+    }
+  }
+
+  private async changeTrayIconTheme(theme: TrayIconTheme): Promise<void> {
+    const previous = this.trayIconTheme;
+    this.trayIconTheme = theme;
+    this.render();
+    try {
+      await setTrayIconTheme(theme);
+      if (!this.storeTrayIconTheme(theme)) {
+        throw new Error("Maestral could not save the tray icon setting");
+      }
+      this.showToast("Tray icon updated", "success");
+    } catch (error) {
+      this.trayIconTheme = previous;
+      this.storeTrayIconTheme(previous);
+      void setTrayIconTheme(previous).catch(() => undefined);
+      this.render();
+      this.showToast(errorMessage(error), "error");
+    }
+  }
+
+  private storeTrayIconTheme(theme: TrayIconTheme): boolean {
+    try {
+      return writeTrayIconTheme(window.localStorage, theme);
+    } catch {
+      return false;
     }
   }
 

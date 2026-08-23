@@ -17,6 +17,7 @@ import {
   type FileActionRequest,
   type FileActionRootRegistration,
 } from "./features/file-actions";
+import type { TrayIconTheme } from "./features/tray-theme";
 
 let pendingUpdate: Update | null = null;
 
@@ -57,6 +58,11 @@ export async function autostartEnabled(): Promise<boolean> {
 export async function setAutostart(enabled: boolean): Promise<void> {
   if (!isTauri()) return;
   await (enabled ? enable() : disable());
+}
+
+export async function setTrayIconTheme(theme: TrayIconTheme): Promise<void> {
+  if (!isTauri()) return;
+  await invoke("set_tray_icon_theme", { theme });
 }
 
 export async function notificationPermission(): Promise<boolean> {

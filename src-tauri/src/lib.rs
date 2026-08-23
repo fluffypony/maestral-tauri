@@ -59,6 +59,7 @@ pub fn run() {
             rpc::daemon_call,
             sidecar::ensure_daemon,
             sidecar::shutdown_daemon_for_update,
+            tray::set_tray_icon_theme,
             tray::update_tray,
         ])
         .run(tauri::generate_context!())
