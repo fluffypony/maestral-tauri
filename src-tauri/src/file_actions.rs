@@ -501,11 +501,13 @@ fn ensure_private_directory(path: &Path) -> io::Result<()> {
 
     #[cfg(windows)]
     {
-        return ensure_private_windows_directory(path);
+        ensure_private_windows_directory(path)
     }
 
     #[cfg(not(windows))]
-    validate_private_directory(path)
+    {
+        validate_private_directory(path)
+    }
 }
 
 fn validate_private_directory(path: &Path) -> io::Result<()> {
@@ -560,10 +562,12 @@ fn is_link_like(metadata: &fs::Metadata) -> bool {
     {
         use std::os::windows::fs::MetadataExt;
         use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
-        return metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0;
+        metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
     }
     #[cfg(not(windows))]
-    false
+    {
+        false
+    }
 }
 
 fn validate_owner(metadata: &fs::Metadata) -> io::Result<()> {
@@ -1139,16 +1143,18 @@ fn relative_to_root(root: &Path, selected: &Path) -> Option<PathBuf> {
         if !windows_path_starts_with(root, selected) {
             return None;
         }
-        return Some(
+        Some(
             selected
                 .components()
                 .skip(root.components().count())
                 .collect(),
-        );
+        )
     }
 
     #[cfg(not(windows))]
-    selected.strip_prefix(root).ok().map(Path::to_path_buf)
+    {
+        selected.strip_prefix(root).ok().map(Path::to_path_buf)
+    }
 }
 
 #[cfg(windows)]
