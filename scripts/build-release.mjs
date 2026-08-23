@@ -261,6 +261,13 @@ function verifyMacosBundle(appPath, groupId, teamId) {
   if (!extensionEntitlements.includes(`<string>${groupId}</string>`)) {
     throw new Error(`The Finder extension does not claim the ${groupId} App Group.`);
   }
+  if (
+    !extensionEntitlements.includes(
+      `<string>${teamId}.org.getmaestral.maestral.finder-sync</string>`,
+    )
+  ) {
+    throw new Error("The Finder extension has the wrong application identifier.");
+  }
   if (!extensionEntitlements.includes("<key>com.apple.security.app-sandbox</key>")) {
     throw new Error("The Finder extension is not sandboxed.");
   }
@@ -328,6 +335,13 @@ function verifyMacosBundle(appPath, groupId, teamId) {
   ]);
   if (!smartSyncExtensionEntitlements.includes(`<string>${groupId}</string>`)) {
     throw new Error(`The Smart Sync extension does not claim the ${groupId} App Group.`);
+  }
+  if (
+    !smartSyncExtensionEntitlements.includes(
+      `<string>${teamId}.org.getmaestral.maestral.file-provider</string>`,
+    )
+  ) {
+    throw new Error("The Smart Sync extension has the wrong application identifier.");
   }
   if (!smartSyncExtensionEntitlements.includes("<key>com.apple.security.app-sandbox</key>")) {
     throw new Error("The Smart Sync extension is not sandboxed.");

@@ -2,6 +2,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { buildCryptomatorSidecar } from "./build-cryptomator-sidecar.mjs";
+import { buildFinderExtension } from "./build-finder-extension.mjs";
 import { buildSidecar } from "./build-sidecar.mjs";
 import { buildSmartSyncAdapter } from "./build-smart-sync-adapter.mjs";
 import { buildWindowsFileActions } from "./build-windows-file-actions.mjs";
@@ -30,16 +31,23 @@ const fileActions =
   process.platform === "win32" ? buildWindowsFileActions({ target }) : null;
 const appGroup = teamId ? `${teamId}.org.getmaestral.maestral` : null;
 let smartSync = null;
+let finderExtension = null;
 let temporaryDirectory = null;
 if (process.platform === "linux") {
   smartSync = buildSmartSyncAdapter({ target });
 } else if (process.platform === "darwin" && signingIdentity && appGroup) {
+  temporaryDirectory = mkdtempSync(join(tmpdir(), "maestral-local-bundle-"));
+  finderExtension = buildFinderExtension({
+    buildDirectory: temporaryDirectory,
+    groupId: appGroup,
+    signingIdentity,
+    target,
+  });
   smartSync = buildSmartSyncAdapter({
     groupId: appGroup,
     signingIdentity,
     target,
   });
-  temporaryDirectory = mkdtempSync(join(tmpdir(), "maestral-local-bundle-"));
   const entitlementsPath = join(temporaryDirectory, "Entitlements.plist");
   writeFileSync(entitlementsPath, macosEntitlements(appGroup), { mode: 0o600 });
   smartSync.appEntitlements = entitlementsPath;
@@ -61,6 +69,7 @@ const localConfig = JSON.stringify({
           macOS: {
             entitlements: smartSync.appEntitlements,
             files: {
+              "PlugIns/MaestralFinderSync.appex": finderExtension,
               "PlugIns/MaestralSmartSyncFileProvider.appex": smartSync.extension,
             },
           },

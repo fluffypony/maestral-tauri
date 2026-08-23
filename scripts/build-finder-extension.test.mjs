@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { macosArchitecture } from "./build-finder-extension.mjs";
+import { finderEntitlements, macosArchitecture } from "./build-finder-extension.mjs";
 
 describe("Finder extension targets", () => {
   it("maps Rust targets to Xcode architectures", () => {
@@ -15,5 +15,14 @@ describe("Finder extension targets", () => {
   it("rejects non-macOS targets", () => {
     expect(() => macosArchitecture("x86_64-pc-windows-msvc")).toThrow(/do not support/);
   });
-});
 
+  it("binds Finder entitlements to the release team and App Group", () => {
+    const entitlements = finderEntitlements("JT6GW3W9W6.org.getmaestral.maestral");
+
+    expect(entitlements).toContain(
+      "JT6GW3W9W6.org.getmaestral.maestral.finder-sync",
+    );
+    expect(entitlements).toContain("com.apple.security.app-sandbox");
+    expect(entitlements).toContain("JT6GW3W9W6.org.getmaestral.maestral");
+  });
+});

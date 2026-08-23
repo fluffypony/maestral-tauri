@@ -28,6 +28,11 @@ export function buildFinderExtension({
   if (!buildDirectory || !groupId || !signingIdentity) {
     throw new Error("The Finder extension build settings are incomplete.");
   }
+  const groupMatch = /^([A-Z0-9]{10})\.org\.getmaestral\.maestral$/.exec(groupId);
+  if (!groupMatch) {
+    throw new Error("The Finder extension App Group is invalid.");
+  }
+  const teamId = groupMatch[1];
   const project = join(sourceDirectory, "macos", "MaestralFinderSync.xcodeproj");
   if (!existsSync(project)) {
     throw new Error(`The Finder extension project is missing: ${project}`);
@@ -97,14 +102,37 @@ export function buildFinderExtension({
     extensionPath,
   ]);
   runChecked("codesign", ["--verify", "--strict", "--verbose=2", extensionPath]);
+  const signature = runChecked("codesign", ["--display", "--verbose=4", extensionPath]);
+  if (!signature.includes(`TeamIdentifier=${teamId}`)) {
+    throw new Error(`The Finder extension is not signed by Apple team ${teamId}.`);
+  }
+  const entitlements = runChecked("codesign", [
+    "--display",
+    "--entitlements",
+    "-",
+    "--xml",
+    extensionPath,
+  ]);
+  for (const required of [
+    `<string>${teamId}.org.getmaestral.maestral.finder-sync</string>`,
+    "<key>com.apple.security.app-sandbox</key>",
+    `<string>${groupId}</string>`,
+  ]) {
+    if (!entitlements.includes(required)) {
+      throw new Error("The Finder extension signature has incomplete entitlements.");
+    }
+  }
   return extensionPath;
 }
 
-function finderEntitlements(groupId) {
+export function finderEntitlements(groupId) {
+  const teamId = groupId.split(".", 1)[0];
   return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+  <key>com.apple.application-identifier</key>
+  <string>${teamId}.org.getmaestral.maestral.finder-sync</string>
   <key>com.apple.security.app-sandbox</key>
   <true/>
   <key>com.apple.security.application-groups</key>
@@ -126,4 +154,3 @@ function runChecked(command, args) {
   }
   return `${result.stdout}\n${result.stderr}`;
 }
-
