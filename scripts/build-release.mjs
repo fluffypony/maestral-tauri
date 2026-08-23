@@ -3,6 +3,7 @@ import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import { buildFinderExtension } from "./build-finder-extension.mjs";
+import { buildCryptomatorSidecar } from "./build-cryptomator-sidecar.mjs";
 import { buildSidecar } from "./build-sidecar.mjs";
 import { buildWindowsFileActions } from "./build-windows-file-actions.mjs";
 import { runPnpm } from "./run-pnpm.mjs";
@@ -81,13 +82,21 @@ if (targetsMacos) {
 
 const sidecar = buildSidecar({ target });
 await stageSidecar(sidecar.executable, sidecar.target);
+const cryptomator = buildCryptomatorSidecar({
+  target: sidecar.target,
+  signingIdentity: targetsMacos ? process.env.APPLE_SIGNING_IDENTITY.trim() : null,
+  sign: targetsWindows,
+});
 const fileActions = targetsWindows
   ? buildWindowsFileActions({ target: sidecar.target, release: true })
   : null;
 
 const releaseArgs = [...args];
 if (!argumentTarget && target) releaseArgs.push("--target", target);
-const buildEnvironment = { ...process.env };
+const buildEnvironment = {
+  ...process.env,
+  MAESTRAL_CRYPTOMATOR_LAUNCHER: cryptomator.launcher,
+};
 let temporaryDirectory = null;
 
 try {
@@ -118,9 +127,19 @@ try {
       }),
     );
   }
-  if (fileActions) {
-    releaseArgs.push("--config", JSON.stringify(fileActions.config));
-  }
+  const fileActionBundle = fileActions?.config.bundle ?? {};
+  releaseArgs.push(
+    "--config",
+    JSON.stringify({
+      bundle: {
+        ...fileActionBundle,
+        resources: {
+          ...cryptomator.config.bundle.resources,
+          ...(fileActionBundle.resources ?? {}),
+        },
+      },
+    }),
+  );
 
   const result = runPnpm(["tauri", "build", ...releaseArgs], {
     env: buildEnvironment,
