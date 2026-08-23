@@ -1,3 +1,4 @@
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   appxVersion,
@@ -31,6 +32,7 @@ describe("Windows file-action packaging", () => {
   });
 
   it("places every external package file beside the app", () => {
+    const installerDirectory = "C:\\source\\windows";
     const files = {
       dll: "C:\\stage\\MaestralExplorerCommand.dll",
       helper: "C:\\stage\\maestral-file-action.exe",
@@ -43,7 +45,7 @@ describe("Windows file-action packaging", () => {
     const config = fileActionBundleConfig(files, {
       certificateThumbprint: "A".repeat(40),
       timestampUrl: "https://timestamp.example",
-      installerDirectory: "C:\\source\\windows",
+      installerDirectory,
     });
 
     expect(config.bundle.resources).toEqual({
@@ -61,10 +63,10 @@ describe("Windows file-action packaging", () => {
       tsp: true,
       nsis: {
         installMode: "currentUser",
-        installerHooks: "C:\\source\\windows/file-actions.nsh",
+        installerHooks: join(installerDirectory, "file-actions.nsh"),
       },
       wix: {
-        fragmentPaths: ["C:\\source\\windows/file-actions.wxs"],
+        fragmentPaths: [join(installerDirectory, "file-actions.wxs")],
         componentGroupRefs: ["MaestralFileActionsInstaller"],
       },
     });
