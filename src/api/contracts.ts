@@ -6,6 +6,12 @@ const REQUIRED_METHODS = [
   "wait_for_sync_events",
   "status_change_longpoll",
   "set_provider",
+  "configure_encryption",
+  "disable_encryption",
+  "initialise_encrypted_vault",
+  "attach_encrypted_vault",
+  "unlock_encrypted_vault",
+  "lock_encrypted_vault",
   "get_auth_url",
   "link",
   "create_dropbox_directory",
@@ -25,6 +31,11 @@ const REQUIRED_READABLE_PROPERTIES = [
   "selective_sync_mode",
   "selective_sync_paths",
   "ignore_symlinks",
+  "encryption_enabled",
+  "encryption_vault_ready",
+  "encryption_vault_open",
+  "encryption_vault_path",
+  "encryption_cache_path",
 ] as const;
 
 const REQUIRED_WRITABLE_PROPERTIES = [
@@ -36,7 +47,7 @@ const REQUIRED_WRITABLE_PROPERTIES = [
 ] as const;
 
 export type ConnectionState = "connecting" | "connected" | "disconnected";
-export type SetupPhase = "link" | "folder" | "selective_sync" | "complete";
+export type SetupPhase = "link" | "encryption" | "folder" | "selective_sync" | "complete";
 export type StorageProvider = "dropbox" | "google_drive";
 export type SyncDirection = "up" | "down";
 export type SelectiveSyncMode = "exclude" | "include";
@@ -91,6 +102,11 @@ export interface AppSnapshot {
   config_name: string;
   version: string;
   provider: StorageProvider;
+  encryption_enabled: boolean;
+  encryption_vault_ready: boolean;
+  encryption_vault_open: boolean;
+  encryption_vault_path: string;
+  encryption_cache_path: string;
   status: string;
   pending_link: boolean;
   pending_dropbox_folder: boolean;
@@ -325,18 +341,27 @@ export function parseSnapshot(value: unknown): AppSnapshot {
   const pendingLink = boolean(raw.pending_link);
   const pendingFolder = boolean(raw.pending_dropbox_folder);
   const pendingDownload = boolean(raw.pending_first_download);
+  const encryptionEnabled = boolean(raw.encryption_enabled);
+  const encryptionVaultReady = boolean(raw.encryption_vault_ready);
   const setupPhase: SetupPhase = pendingLink
     ? "link"
-    : pendingFolder
-      ? "folder"
-      : pendingDownload
-        ? "selective_sync"
-        : "complete";
+    : encryptionEnabled && !encryptionVaultReady
+      ? "encryption"
+      : pendingFolder
+        ? "folder"
+        : pendingDownload
+          ? "selective_sync"
+          : "complete";
 
   return {
     config_name: string(raw.config_name, "maestral"),
     version: string(raw.version),
     provider: storageProvider(raw.provider),
+    encryption_enabled: encryptionEnabled,
+    encryption_vault_ready: encryptionVaultReady,
+    encryption_vault_open: boolean(raw.encryption_vault_open),
+    encryption_vault_path: string(raw.encryption_vault_path),
+    encryption_cache_path: string(raw.encryption_cache_path),
     status: string(raw.status, "Disconnected"),
     pending_link: pendingLink,
     pending_dropbox_folder: pendingFolder,

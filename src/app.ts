@@ -36,11 +36,16 @@ import {
   type FileActionRequest,
 } from "./features/file-actions";
 import {
+  DEFAULT_REMOTE_VAULT_PATH,
   linkProviderAccount,
   looksLikeOfficialDropboxFolder,
   openProviderAuth,
   providerLabel,
   providerUsesAuthCode,
+  validRemoteVaultPath,
+  validateVaultPassword,
+  type RemoteProtection,
+  type VaultSetupMode,
 } from "./features/setup";
 import {
   appVersion,
@@ -71,6 +76,7 @@ import { basename, formatBytes, formatRate, formatRelativeTime, usagePercent } f
 type Screen = "activity" | "issues" | "selective" | "settings";
 type DialogMode = "unlink" | "relink" | null;
 type ToastTone = "info" | "success" | "error";
+type ProtectionMode = RemoteProtection["mode"];
 
 interface Toast {
   message: string;
@@ -132,6 +138,14 @@ export class MaestralApp {
   private authOpened = false;
   private selectedProvider: StorageProvider = "dropbox";
   private providerSelectionDirty = false;
+  private selectedProtection: ProtectionMode = "standard";
+  private protectionSelectionDirty = false;
+  private remoteVaultPath = DEFAULT_REMOTE_VAULT_PATH;
+  private vaultPathError = "";
+  private vaultSetupMode: VaultSetupMode = "create";
+  private vaultPassword = "";
+  private vaultPasswordConfirmation = "";
+  private vaultPasswordError = "";
   private allowPlaintextKeyring = false;
   private selectedLocalPath = "";
   private localPathError = "";
@@ -211,6 +225,10 @@ export class MaestralApp {
       this.snapshot = await this.api.snapshot();
       this.selectedProvider = this.snapshot.provider;
       this.providerSelectionDirty = false;
+      this.selectedProtection = this.snapshot.encryption_enabled ? "cryptomator" : "standard";
+      this.protectionSelectionDirty = false;
+      this.remoteVaultPath =
+        this.snapshot.encryption_vault_path || DEFAULT_REMOTE_VAULT_PATH;
       this.selectiveSyncDraft = null;
       this.knownIssues = new Set(allIssues(this.snapshot).map(issueIdentity));
       this.connection = "connected";
@@ -249,6 +267,12 @@ export class MaestralApp {
     if (!this.providerSelectionDirty || snapshot.provider === this.selectedProvider) {
       this.selectedProvider = snapshot.provider;
       this.providerSelectionDirty = false;
+    }
+    const snapshotProtection = snapshot.encryption_enabled ? "cryptomator" : "standard";
+    if (!this.protectionSelectionDirty || snapshotProtection === this.selectedProtection) {
+      this.selectedProtection = snapshotProtection;
+      this.protectionSelectionDirty = false;
+      this.remoteVaultPath = snapshot.encryption_vault_path || this.remoteVaultPath;
     }
     void this.syncFileActionRoot().catch(() => undefined);
     this.render();
@@ -402,7 +426,7 @@ export class MaestralApp {
 
   private renderSetup(): HTMLElement {
     const snapshot = this.requireSnapshot();
-    const phases = ["link", "folder", "selective_sync"] as const;
+    const phases = ["link", "encryption", "folder", "selective_sync"] as const;
     const step = Math.max(0, phases.indexOf(snapshot.setup_phase as (typeof phases)[number]));
     const shell = h(
       "main",
@@ -416,7 +440,7 @@ export class MaestralApp {
       h(
         "ol",
         { className: "setup-progress", "aria-label": "Setup progress" },
-        ...["Connect", "Local folder", "Choose folders"].map((label, index) =>
+        ...["Account", "Protection", "Local folder", "Folders"].map((label, index) =>
           h(
             "li",
             {
@@ -431,6 +455,7 @@ export class MaestralApp {
     );
 
     if (snapshot.setup_phase === "link") shell.append(this.renderLinkStep());
+    if (snapshot.setup_phase === "encryption") shell.append(this.renderProtectionStep());
     if (snapshot.setup_phase === "folder") shell.append(this.renderFolderStep());
     if (snapshot.setup_phase === "selective_sync") shell.append(this.renderSelectiveSetupStep());
     return shell;
@@ -438,6 +463,7 @@ export class MaestralApp {
 
   private renderLinkStep(): HTMLElement {
     const provider = this.selectedProvider;
+    const protection = this.selectedProtection;
     const label = providerLabel(provider);
     const usesCode = providerUsesAuthCode(provider);
     const providerOptions: Array<{
@@ -484,7 +510,7 @@ export class MaestralApp {
               className: "text-input code-input",
               type: "text",
               autocomplete: "one-time-code",
-              spellcheck: "false",
+              spellcheck: false,
               value: this.authCode,
               placeholder: "Paste the code from Dropbox",
               oninput: (event: Event) => {
@@ -503,7 +529,7 @@ export class MaestralApp {
     return h(
       "section",
       { className: "setup-card", "aria-labelledby": "setup-title" },
-      h("p", { className: "eyebrow", text: "Step 1 of 3" }),
+      h("p", { className: "eyebrow", text: "Step 1 of 4" }),
       h("h1", { id: "setup-title", text: "Connect a storage account" }),
       h("p", {
         className: "lead",
@@ -541,6 +567,98 @@ export class MaestralApp {
         ),
       ),
       h(
+        "fieldset",
+        { className: "selective-mode-control protection-control" },
+        h("legend", { text: "Remote file protection" }),
+        h(
+          "div",
+          { className: "selective-mode-options" },
+          h(
+            "label",
+            { className: "selective-mode-option" },
+            h("input", {
+              type: "radio",
+              name: "remote-protection",
+              value: "standard",
+              checked: protection === "standard",
+              disabled: this.busyAction !== null,
+              onchange: (event: Event) => {
+                if (checked(event)) this.selectRemoteProtection("standard");
+              },
+            }),
+            h(
+              "span",
+              {},
+              h("span", { className: "selective-mode-title", text: "Standard remote storage" }),
+              h("span", {
+                className: "selective-mode-help",
+                text: `Keep files in their normal ${label} format.`,
+              }),
+            ),
+          ),
+          h(
+            "label",
+            { className: "selective-mode-option" },
+            h("input", {
+              type: "radio",
+              name: "remote-protection",
+              value: "cryptomator",
+              checked: protection === "cryptomator",
+              disabled: this.busyAction !== null,
+              onchange: (event: Event) => {
+                if (checked(event)) this.selectRemoteProtection("cryptomator");
+              },
+            }),
+            h(
+              "span",
+              {},
+              h("span", { className: "selective-mode-title", text: "Cryptomator encryption" }),
+              h("span", {
+                className: "selective-mode-help",
+                text: "Encrypt remote files inside a format-8 vault.",
+              }),
+            ),
+          ),
+        ),
+        protection === "cryptomator"
+          ? h(
+              "div",
+              { className: "protection-detail" },
+              h(
+                "div",
+                { className: "field" },
+                h("label", { for: "remote-vault-path", text: "Remote vault path" }),
+                h("input", {
+                  id: "remote-vault-path",
+                  className: `text-input code-input${this.vaultPathError ? " invalid" : ""}`,
+                  type: "text",
+                  value: this.remoteVaultPath,
+                  placeholder: DEFAULT_REMOTE_VAULT_PATH,
+                  spellcheck: false,
+                  "aria-invalid": Boolean(this.vaultPathError),
+                  "aria-describedby": "remote-vault-help remote-vault-error",
+                  oninput: (event: Event) => {
+                    this.remoteVaultPath = inputValue(event);
+                    this.clearVaultPathError();
+                  },
+                  onblur: () => this.render(),
+                }),
+                h("p", {
+                  id: "remote-vault-help",
+                  className: "field-help",
+                  text: `Maestral will create or open this folder in ${label}.`,
+                }),
+                h("p", {
+                  id: "remote-vault-error",
+                  className: "field-error",
+                  role: "alert",
+                  text: this.vaultPathError,
+                }),
+              ),
+            )
+          : null,
+      ),
+      h(
         "div",
         { className: "provider-auth" },
         h("h2", { text: `Authorise ${label}` }),
@@ -575,6 +693,147 @@ export class MaestralApp {
     );
   }
 
+  private renderProtectionStep(): HTMLElement {
+    const snapshot = this.requireSnapshot();
+    const creating = this.vaultSetupMode === "create";
+    const submit = this.button(
+      this.busyAction === "vault"
+        ? creating
+          ? "Creating vault…"
+          : "Opening vault…"
+        : creating
+          ? "Create encrypted vault"
+          : "Attach encrypted vault",
+      "primary",
+      () => void this.finishVaultProtection(),
+    );
+    submit.disabled = this.busyAction !== null;
+
+    const vaultModes: Array<{ mode: VaultSetupMode; title: string; help: string }> = [
+      {
+        mode: "create",
+        title: "Create a new vault",
+        help: "Make a new Cryptomator format-8 vault at this remote path.",
+      },
+      {
+        mode: "attach",
+        title: "Attach an existing vault",
+        help: "Open an existing Cryptomator format-8 vault at this remote path.",
+      },
+    ];
+
+    return h(
+      "section",
+      { className: "setup-card", "aria-labelledby": "setup-title" },
+      h("p", { className: "eyebrow", text: "Step 2 of 4" }),
+      h("h1", { id: "setup-title", text: "Set up the encrypted vault" }),
+      h("p", {
+        className: "lead",
+        text: `Create a vault or attach one at ${snapshot.encryption_vault_path}.`,
+      }),
+      h(
+        "aside",
+        { className: "privacy-panel" },
+        icon("lock", 20),
+        h(
+          "div",
+          {},
+          h("h2", { text: "Your local files stay plaintext" }),
+          h("p", {
+            text: "Maestral encrypts the remote vault. It stores the vault password only in your system keyring and keeps no plain-text copy.",
+          }),
+        ),
+      ),
+      h(
+        "fieldset",
+        { className: "selective-mode-control vault-mode-control" },
+        h("legend", { text: "Vault setup" }),
+        h(
+          "div",
+          { className: "selective-mode-options" },
+          ...vaultModes.map((option) =>
+            h(
+              "label",
+              { className: "selective-mode-option" },
+              h("input", {
+                type: "radio",
+                name: "vault-setup",
+                value: option.mode,
+                checked: this.vaultSetupMode === option.mode,
+                disabled: this.busyAction !== null,
+                onchange: (event: Event) => {
+                  if (checked(event)) this.selectVaultSetupMode(option.mode);
+                },
+              }),
+              h(
+                "span",
+                {},
+                h("span", { className: "selective-mode-title", text: option.title }),
+                h("span", { className: "selective-mode-help", text: option.help }),
+              ),
+            ),
+          ),
+        ),
+      ),
+      h(
+        "div",
+        { className: creating ? "password-fields" : "password-fields password-fields-single" },
+        h(
+          "div",
+          { className: "field" },
+          h("label", { for: "vault-password", text: "Vault password" }),
+          h("input", {
+            id: "vault-password",
+            className: `text-input${this.vaultPasswordError ? " invalid" : ""}`,
+            type: "password",
+            autocomplete: creating ? "new-password" : "current-password",
+            value: this.vaultPassword,
+            "aria-invalid": Boolean(this.vaultPasswordError),
+            "aria-describedby": "vault-password-help vault-password-error",
+            oninput: (event: Event) => {
+              this.vaultPassword = inputValue(event);
+              this.clearVaultPasswordError();
+            },
+          }),
+        ),
+        creating
+          ? h(
+              "div",
+              { className: "field" },
+              h("label", { for: "vault-password-confirmation", text: "Confirm password" }),
+              h("input", {
+                id: "vault-password-confirmation",
+                className: `text-input${this.vaultPasswordError ? " invalid" : ""}`,
+                type: "password",
+                autocomplete: "new-password",
+                value: this.vaultPasswordConfirmation,
+                "aria-invalid": Boolean(this.vaultPasswordError),
+                "aria-describedby": "vault-password-help vault-password-error",
+                oninput: (event: Event) => {
+                  this.vaultPasswordConfirmation = inputValue(event);
+                  this.clearVaultPasswordError();
+                },
+              }),
+            )
+          : null,
+      ),
+      h("p", {
+        id: "vault-password-help",
+        className: "field-help vault-password-help",
+        text: creating
+          ? "Keep this password safe. You need it to open the vault on another computer."
+          : "Enter the password for the vault at the remote path above.",
+      }),
+      h("p", {
+        id: "vault-password-error",
+        className: "field-error",
+        role: "alert",
+        text: this.vaultPasswordError,
+      }),
+      h("footer", { className: "setup-actions" }, submit),
+    );
+  }
+
   private renderFolderStep(): HTMLElement {
     const provider = this.requireSnapshot().provider;
     const label = providerLabel(provider);
@@ -606,7 +865,7 @@ export class MaestralApp {
     return h(
       "section",
       { className: "setup-card", "aria-labelledby": "setup-title" },
-      h("p", { className: "eyebrow", text: "Step 2 of 3" }),
+      h("p", { className: "eyebrow", text: "Step 3 of 4" }),
       h("h1", { id: "setup-title", text: "Choose a separate local folder" }),
       h("p", {
         className: "lead",
@@ -685,7 +944,7 @@ export class MaestralApp {
     return h(
       "section",
       { className: "setup-card setup-card-wide", "aria-labelledby": "setup-title" },
-      h("p", { className: "eyebrow", text: "Step 3 of 3" }),
+      h("p", { className: "eyebrow", text: "Step 4 of 4" }),
       h("h1", { id: "setup-title", text: "Choose folders to sync" }),
       h("p", {
         className: "lead",
@@ -2156,9 +2415,57 @@ export class MaestralApp {
     this.render();
   }
 
+  private selectRemoteProtection(protection: ProtectionMode): void {
+    if (protection === this.selectedProtection) return;
+    this.selectedProtection = protection;
+    this.protectionSelectionDirty = true;
+    this.vaultPathError = "";
+    this.render();
+  }
+
+  private clearVaultPathError(): void {
+    if (!this.vaultPathError) return;
+    this.vaultPathError = "";
+    const input = this.root.querySelector<HTMLInputElement>("#remote-vault-path");
+    input?.classList.remove("invalid");
+    input?.setAttribute("aria-invalid", "false");
+    const error = this.root.querySelector<HTMLElement>("#remote-vault-error");
+    if (error) error.textContent = "";
+  }
+
+  private selectVaultSetupMode(mode: VaultSetupMode): void {
+    if (mode === this.vaultSetupMode) return;
+    this.vaultSetupMode = mode;
+    this.vaultPassword = "";
+    this.vaultPasswordConfirmation = "";
+    this.vaultPasswordError = "";
+    this.render();
+    window.queueMicrotask(() =>
+      this.root.querySelector<HTMLInputElement>("#vault-password")?.focus(),
+    );
+  }
+
+  private selectedRemoteProtection(): RemoteProtection | null {
+    if (this.selectedProtection === "standard") return { mode: "standard" };
+    const vaultPath = this.remoteVaultPath.trim();
+    if (!validRemoteVaultPath(vaultPath)) {
+      this.vaultPathError =
+        "Enter an absolute remote path, such as /Maestral Vault. Do not use the account root.";
+      this.render();
+      window.queueMicrotask(() =>
+        this.root.querySelector<HTMLInputElement>("#remote-vault-path")?.focus(),
+      );
+      return null;
+    }
+    this.remoteVaultPath = vaultPath;
+    return { mode: "cryptomator", vaultPath };
+  }
+
   private async openDropboxAuth(): Promise<void> {
+    const protection = this.selectedRemoteProtection();
+    if (!protection) return;
     await this.perform("auth-url", async () => {
-      await openProviderAuth(this.api, "dropbox", async (url) => {
+      await openProviderAuth(this.api, "dropbox", protection, async (url) => {
         await openExternalUrl(url);
         this.authOpened = true;
         this.render();
@@ -2173,10 +2480,13 @@ export class MaestralApp {
       this.showToast("Paste the authorisation code from Dropbox", "error");
       return;
     }
+    const protection = this.selectedRemoteProtection();
+    if (!protection) return;
     await this.perform("link", async () => {
       const result = await linkProviderAccount(
         this.api,
         provider,
+        protection,
         this.authCode,
         this.allowPlaintextKeyring,
         async (url) => {
@@ -2189,6 +2499,43 @@ export class MaestralApp {
       if (result === 2) throw new Error(`${label} could not be reached`);
       await this.refreshSnapshot();
     });
+  }
+
+  private clearVaultPasswordError(): void {
+    if (!this.vaultPasswordError) return;
+    this.vaultPasswordError = "";
+    this.root.querySelectorAll<HTMLInputElement>(".password-fields input").forEach((input) => {
+      input.classList.remove("invalid");
+      input.setAttribute("aria-invalid", "false");
+    });
+    const error = this.root.querySelector<HTMLElement>("#vault-password-error");
+    if (error) error.textContent = "";
+  }
+
+  private async finishVaultProtection(): Promise<void> {
+    const password = this.vaultPassword;
+    const error = validateVaultPassword(
+      this.vaultSetupMode,
+      password,
+      this.vaultPasswordConfirmation,
+    );
+    if (error) {
+      this.vaultPasswordError = error;
+      this.render();
+      window.queueMicrotask(() =>
+        this.root.querySelector<HTMLInputElement>("#vault-password")?.focus(),
+      );
+      return;
+    }
+
+    const mode = this.vaultSetupMode;
+    this.vaultPassword = "";
+    this.vaultPasswordConfirmation = "";
+    await this.perform("vault", () =>
+      mode === "create"
+        ? this.api.initialiseEncryptedVault(password)
+        : this.api.attachEncryptedVault(password),
+    );
   }
 
   private async pickLocalFolder(): Promise<void> {
@@ -2476,6 +2823,14 @@ export class MaestralApp {
       this.dialogMode = null;
       this.authCode = "";
       this.authOpened = false;
+      this.selectedProtection = "standard";
+      this.protectionSelectionDirty = false;
+      this.remoteVaultPath = DEFAULT_REMOTE_VAULT_PATH;
+      this.vaultPathError = "";
+      this.vaultSetupMode = "create";
+      this.vaultPassword = "";
+      this.vaultPasswordConfirmation = "";
+      this.vaultPasswordError = "";
       this.folders = [];
       this.selectiveSyncDraft = null;
       await this.refreshSnapshot();

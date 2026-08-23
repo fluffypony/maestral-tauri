@@ -2,6 +2,34 @@ import { describe, expect, it } from "vitest";
 import { MockDaemonApi } from "./mock";
 
 describe("mock daemon selective sync", () => {
+  it("moves an encrypted linked account through vault setup", async () => {
+    const daemon = new MockDaemonApi("link");
+
+    await daemon.configureEncryption("/Maestral Vault");
+    await daemon.link("dbx-code", false);
+    expect((await daemon.snapshot()).setup_phase).toBe("encryption");
+
+    await daemon.initialiseEncryptedVault("correct horse");
+    const snapshot = await daemon.snapshot();
+    expect(snapshot.setup_phase).toBe("folder");
+    expect(snapshot.encryption_vault_ready).toBe(true);
+    expect(snapshot.encryption_vault_open).toBe(true);
+    expect(daemon.calls.slice(0, 3)).toEqual([
+      {
+        method: "configure_encryption",
+        params: { remote_path: "/Maestral Vault" },
+      },
+      {
+        method: "link",
+        params: { code: "dbx-code", allow_plaintext_keyring: false },
+      },
+      {
+        method: "initialise_encrypted_vault",
+        params: { password: "correct horse" },
+      },
+    ]);
+  });
+
   it("selects Google Drive before its loopback link", async () => {
     const daemon = new MockDaemonApi("link");
 

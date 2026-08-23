@@ -767,6 +767,23 @@ code {
   margin-bottom: 1.2rem;
 }
 
+.protection-control {
+  margin-top: 0;
+  padding-top: 1.15rem;
+  border-top: 1px solid var(--line);
+}
+
+.protection-detail {
+  margin-top: 0.65rem;
+  padding: 0.05rem 0.85rem 0.7rem;
+  border-radius: 0.72rem;
+  background: var(--surface-soft);
+}
+
+.protection-detail .field {
+  margin-top: 0.7rem;
+}
+
 .provider-auth {
   padding-top: 1.15rem;
   border-top: 1px solid var(--line);
@@ -785,6 +802,57 @@ code {
   background: var(--surface-soft);
   color: var(--text-secondary);
   font-size: 0.76rem;
+}
+
+.privacy-panel {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.7rem;
+  padding: 0.82rem 0.9rem;
+  border: 1px solid color-mix(in srgb, var(--green) 24%, transparent);
+  border-radius: 0.68rem;
+  background: var(--green-soft);
+  color: var(--green);
+}
+
+.privacy-panel svg {
+  flex: 0 0 auto;
+  margin-top: 0.05rem;
+}
+
+.privacy-panel h2 {
+  color: var(--text);
+  font-size: 0.88rem;
+}
+
+.privacy-panel p {
+  margin-top: 0.2rem;
+  color: var(--text-secondary);
+  font-size: 0.79rem;
+}
+
+.vault-mode-control {
+  margin-bottom: 0;
+}
+
+.password-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.65rem;
+}
+
+.password-fields-single {
+  grid-template-columns: 1fr;
+}
+
+.field-help {
+  color: var(--text-secondary);
+  font-size: 0.73rem;
+  line-height: 1.4;
+}
+
+.vault-password-help {
+  margin-top: 0.45rem;
 }
 
 .selective-tools,
@@ -1139,7 +1207,7 @@ code {
 
 .setup-progress {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(4, 1fr);
   width: min(100%, 36rem);
   margin: 0 auto 1.5rem;
   padding: 0;
@@ -1596,6 +1664,10 @@ code {
   }
 
   .selective-mode-options {
+    grid-template-columns: 1fr;
+  }
+
+  .password-fields {
     grid-template-columns: 1fr;
   }
 }

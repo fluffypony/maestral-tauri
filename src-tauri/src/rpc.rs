@@ -96,6 +96,12 @@ fn validate_method(method: &str) -> Result<(), RpcClientError> {
         "get_app_snapshot",
         "wait_for_sync_events",
         "status_change_longpoll",
+        "configure_encryption",
+        "disable_encryption",
+        "initialise_encrypted_vault",
+        "attach_encrypted_vault",
+        "unlock_encrypted_vault",
+        "lock_encrypted_vault",
         "get_auth_url",
         "link",
         "unlink",
@@ -121,11 +127,69 @@ fn validate_method(method: &str) -> Result<(), RpcClientError> {
 fn validate_params(method: &str, params: Option<&Value>) -> Result<(), RpcClientError> {
     match method {
         "rpc.set" => validate_property_write(params),
+        "configure_encryption" => validate_encryption_configuration(params),
+        "initialise_encrypted_vault" | "attach_encrypted_vault" => {
+            validate_vault_password(method, params)
+        }
+        "disable_encryption" | "unlock_encrypted_vault" | "lock_encrypted_vault" => {
+            validate_no_params(method, params)
+        }
         "set_selective_sync" => validate_selective_sync(params),
         "selective_sync_status" => validate_selective_sync_status(params),
         "list_shared_links" => validate_list_shared_links(params),
         "create_shared_link" => validate_create_shared_link(params),
         _ => Ok(()),
+    }
+}
+
+fn validate_encryption_configuration(params: Option<&Value>) -> Result<(), RpcClientError> {
+    let method = "configure_encryption";
+    let values = params
+        .and_then(Value::as_object)
+        .filter(|values| values.len() == 1 || values.len() == 2)
+        .filter(|values| {
+            values
+                .keys()
+                .all(|name| matches!(name.as_str(), "remote_path" | "cache_path"))
+        })
+        .ok_or_else(|| RpcClientError::InvalidParams(method.to_owned()))?;
+    let valid_remote_path = values
+        .get("remote_path")
+        .and_then(Value::as_str)
+        .is_some_and(|path| path != "/" && valid_dropbox_path(path));
+    let valid_cache_path = match values.get("cache_path") {
+        None | Some(Value::Null) => true,
+        Some(Value::String(path)) => {
+            !path.is_empty() && path.len() <= 4096 && !path.chars().any(char::is_control)
+        }
+        _ => false,
+    };
+    if valid_remote_path && valid_cache_path {
+        Ok(())
+    } else {
+        Err(RpcClientError::InvalidParams(method.to_owned()))
+    }
+}
+
+fn validate_vault_password(method: &str, params: Option<&Value>) -> Result<(), RpcClientError> {
+    let valid = params
+        .and_then(Value::as_object)
+        .filter(|values| values.len() == 1)
+        .and_then(|values| values.get("password"))
+        .and_then(Value::as_str)
+        .is_some_and(|password| !password.is_empty() && password.len() <= 4096);
+    if valid {
+        Ok(())
+    } else {
+        Err(RpcClientError::InvalidParams(method.to_owned()))
+    }
+}
+
+fn validate_no_params(method: &str, params: Option<&Value>) -> Result<(), RpcClientError> {
+    if params.is_none() {
+        Ok(())
+    } else {
+        Err(RpcClientError::InvalidParams(method.to_owned()))
     }
 }
 
@@ -556,6 +620,59 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn limits_encrypted_vault_calls() {
+        for method in [
+            "configure_encryption",
+            "disable_encryption",
+            "initialise_encrypted_vault",
+            "attach_encrypted_vault",
+            "unlock_encrypted_vault",
+            "lock_encrypted_vault",
+        ] {
+            assert!(validate_method(method).is_ok());
+        }
+
+        assert!(
+            validate_params(
+                "configure_encryption",
+                Some(&serde_json::json!({ "remote_path": "/Maestral Vault" })),
+            )
+            .is_ok()
+        );
+        assert!(
+            validate_params(
+                "configure_encryption",
+                Some(&serde_json::json!({
+                    "remote_path": "/Maestral Vault",
+                    "cache_path": "C:\\Users\\Avery\\AppData\\Local\\Maestral Data\\vault"
+                })),
+            )
+            .is_ok()
+        );
+        for params in [
+            serde_json::json!({ "remote_path": "/" }),
+            serde_json::json!({ "remote_path": "/safe/../escape" }),
+            serde_json::json!({ "remote_path": "/Vault", "cache_path": 4 }),
+            serde_json::json!({ "remote_path": "/Vault", "extra": true }),
+        ] {
+            assert!(validate_params("configure_encryption", Some(&params)).is_err());
+        }
+
+        let password = serde_json::json!({ "password": "correct horse" });
+        assert!(validate_params("initialise_encrypted_vault", Some(&password)).is_ok());
+        assert!(validate_params("attach_encrypted_vault", Some(&password)).is_ok());
+        assert!(
+            validate_params(
+                "initialise_encrypted_vault",
+                Some(&serde_json::json!({ "password": "" })),
+            )
+            .is_err()
+        );
+        assert!(validate_params("disable_encryption", None).is_ok());
+        assert!(validate_params("lock_encrypted_vault", Some(&serde_json::json!({}))).is_err());
     }
 
     #[test]

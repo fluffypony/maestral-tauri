@@ -13,10 +13,16 @@ async function daemonApi(): Promise<DaemonApi> {
     const setup = parameters.get("setup");
     const provider = parameters.get("provider");
     return new MockDaemonApi(
-      setup === "link" || setup === "folder" || setup === "selective_sync" ? setup : "complete",
+      setup === "link" ||
+        setup === "encryption" ||
+        setup === "folder" ||
+        setup === "selective_sync"
+        ? setup
+        : "complete",
       parameters.has("syncing"),
       parameters.has("missing-root"),
       provider === "google_drive" ? provider : "dropbox",
+      parameters.has("encryption"),
     );
   }
   return new TauriDaemonApi();

@@ -14,6 +14,12 @@ const requiredMethods = [
   "wait_for_sync_events",
   "status_change_longpoll",
   "set_provider",
+  "configure_encryption",
+  "disable_encryption",
+  "initialise_encrypted_vault",
+  "attach_encrypted_vault",
+  "unlock_encrypted_vault",
+  "lock_encrypted_vault",
   "get_auth_url",
   "link",
   "create_dropbox_directory",
@@ -28,7 +34,16 @@ const requiredMethods = [
   "clear_fatal_errors",
   "shutdown_daemon",
 ];
-const requiredReads = ["selective_sync_mode", "selective_sync_paths", "ignore_symlinks"];
+const requiredReads = [
+  "selective_sync_mode",
+  "selective_sync_paths",
+  "ignore_symlinks",
+  "encryption_enabled",
+  "encryption_vault_ready",
+  "encryption_vault_open",
+  "encryption_vault_path",
+  "encryption_cache_path",
+];
 const requiredWrites = [
   "notification_snooze",
   "notification_level",
@@ -86,6 +101,40 @@ describe("daemon contracts", () => {
     },
   );
 
+  it.each([
+    "configure_encryption",
+    "disable_encryption",
+    "initialise_encrypted_vault",
+    "attach_encrypted_vault",
+    "unlock_encrypted_vault",
+    "lock_encrypted_vault",
+  ])("requires the %s method", (missing) => {
+    expect(() =>
+      parseHandshake(
+        handshake({ methods: requiredMethods.filter((method) => method !== missing) }),
+      ),
+    ).toThrow(new RegExp(missing));
+  });
+
+  it.each([
+    "encryption_enabled",
+    "encryption_vault_ready",
+    "encryption_vault_open",
+    "encryption_vault_path",
+    "encryption_cache_path",
+  ])("requires the %s readable property", (missing) => {
+    expect(() =>
+      parseHandshake(
+        handshake({
+          properties: {
+            read: requiredReads.filter((property) => property !== missing),
+            write: requiredWrites,
+          },
+        }),
+      ),
+    ).toThrow(new RegExp(missing));
+  });
+
   it.each(["list_shared_links", "create_shared_link"])(
     "requires the %s method",
     (missing) => {
@@ -125,6 +174,11 @@ describe("daemon contracts", () => {
       config_name: "maestral",
       version: "2.0.0",
       provider: "google_drive",
+      encryption_enabled: true,
+      encryption_vault_ready: true,
+      encryption_vault_open: true,
+      encryption_vault_path: "/Maestral Vault",
+      encryption_cache_path: "/Users/avery/.cache/maestral-vault",
       status: "Syncing",
       pending_link: false,
       pending_dropbox_folder: false,
@@ -171,6 +225,11 @@ describe("daemon contracts", () => {
 
     expect(snapshot.setup_phase).toBe("selective_sync");
     expect(snapshot.provider).toBe("google_drive");
+    expect(snapshot.encryption_enabled).toBe(true);
+    expect(snapshot.encryption_vault_ready).toBe(true);
+    expect(snapshot.encryption_vault_open).toBe(true);
+    expect(snapshot.encryption_vault_path).toBe("/Maestral Vault");
+    expect(snapshot.encryption_cache_path).toBe("/Users/avery/.cache/maestral-vault");
     expect(snapshot.activity[0]?.direction).toBe("up");
     expect(snapshot.activity[0]?.status).toBe("done");
     expect(snapshot.selective_sync_mode).toBe("include");
@@ -189,6 +248,36 @@ describe("daemon contracts", () => {
       title: "Dropbox folder missing",
       fatal: true,
     });
+  });
+
+  it("adds the protection phase only after an encrypted account is linked", () => {
+    const linked = parseSnapshot({
+      provider: "dropbox",
+      selective_sync_mode: "exclude",
+      pending_link: false,
+      pending_dropbox_folder: true,
+      encryption_enabled: true,
+      encryption_vault_ready: false,
+    });
+    const unlinked = parseSnapshot({
+      provider: "dropbox",
+      selective_sync_mode: "exclude",
+      pending_link: true,
+      encryption_enabled: true,
+      encryption_vault_ready: false,
+    });
+    const ready = parseSnapshot({
+      provider: "dropbox",
+      selective_sync_mode: "exclude",
+      pending_link: false,
+      pending_dropbox_folder: true,
+      encryption_enabled: true,
+      encryption_vault_ready: true,
+    });
+
+    expect(linked.setup_phase).toBe("encryption");
+    expect(unlinked.setup_phase).toBe("link");
+    expect(ready.setup_phase).toBe("folder");
   });
 
   it.each(["set", "tuple", "frozenset"])("unwraps a tagged %s collection", (tag) => {

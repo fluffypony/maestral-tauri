@@ -29,7 +29,7 @@ Use the browser preview to inspect the full interface without a daemon:
 pnpm dev
 ```
 
-Open `http://127.0.0.1:1420/?demo`. Add `&setup=link`, `&setup=folder`, or `&setup=selective_sync` to inspect a setup step. Add `&syncing` to inspect active sync progress. The mock module is available only in development builds.
+Open `http://127.0.0.1:1420/?demo`. Add `&setup=link`, `&setup=encryption`, `&setup=folder`, or `&setup=selective_sync` to inspect a setup step. Add `&encryption` to show an encrypted profile, or `&syncing` to inspect active sync progress. The mock module is available only in development builds.
 
 ## Daemon boundary
 

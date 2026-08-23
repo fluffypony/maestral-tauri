@@ -11,6 +11,7 @@ export type IconName =
   | "folders"
   | "logo"
   | "link"
+  | "lock"
   | "pause"
   | "play"
   | "refresh"
@@ -29,6 +30,7 @@ const paths: Record<IconName, string[]> = {
   folders: ["M4 8a2 2 0 0 1 2-2h4l2 2h6a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2Z", "M7 6V5a2 2 0 0 1 2-2h4l2 2h3"],
   logo: ["m12 3-8 5.4 8 5.4 8-5.4L12 3Z", "M4 12v3.6L12 21v-3.8L4 12Z", "m20 12-8 5.2V21l8-5.4V12Z"],
   link: ["M10 13a5 5 0 0 0 7.1.1l2-2a5 5 0 0 0-7.1-7.1l-1.1 1.1", "M14 11a5 5 0 0 0-7.1-.1l-2 2A5 5 0 0 0 12 20l1.1-1.1"],
+  lock: ["M6 10h12v10H6Z", "M8.5 10V7.5a3.5 3.5 0 0 1 7 0V10", "M12 14v2"],
   pause: ["M8 5v14", "M16 5v14"],
   play: ["m8 5 11 7-11 7Z"],
   refresh: ["M20 7v5h-5", "M4 17v-5h5", "M6.1 9A7 7 0 0 1 18 6l2 6", "M17.9 15A7 7 0 0 1 6 18l-2-6"],

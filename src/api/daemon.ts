@@ -26,6 +26,12 @@ export interface DaemonApi {
   waitForStatus(timeout?: number): Promise<boolean>;
   waitForEvents(cursor: number | null, timeout?: number): Promise<SyncEventPage>;
   setProvider(provider: StorageProvider): Promise<void>;
+  configureEncryption(remotePath: string, cachePath?: string): Promise<void>;
+  disableEncryption(): Promise<void>;
+  initialiseEncryptedVault(password: string): Promise<void>;
+  attachEncryptedVault(password: string): Promise<void>;
+  unlockEncryptedVault(): Promise<void>;
+  lockEncryptedVault(): Promise<void>;
   getAuthUrl(): Promise<string>;
   link(code: string | null, allowPlaintextKeyring: boolean): Promise<number>;
   createDropboxDirectory(path: string): Promise<void>;
@@ -81,6 +87,19 @@ export function linkParams(
     : { code, allow_plaintext_keyring: allowPlaintextKeyring };
 }
 
+export function configureEncryptionParams(
+  remotePath: string,
+  cachePath?: string,
+): Record<string, unknown> {
+  return cachePath === undefined
+    ? { remote_path: remotePath }
+    : { remote_path: remotePath, cache_path: cachePath };
+}
+
+export function vaultPasswordParams(password: string): Record<string, unknown> {
+  return { password };
+}
+
 export class TauriDaemonApi implements DaemonApi {
   public readonly configName: string;
 
@@ -115,6 +134,30 @@ export class TauriDaemonApi implements DaemonApi {
 
   public async setProvider(provider: StorageProvider): Promise<void> {
     await this.call("set_provider", { provider });
+  }
+
+  public async configureEncryption(remotePath: string, cachePath?: string): Promise<void> {
+    await this.call("configure_encryption", configureEncryptionParams(remotePath, cachePath));
+  }
+
+  public async disableEncryption(): Promise<void> {
+    await this.call("disable_encryption");
+  }
+
+  public async initialiseEncryptedVault(password: string): Promise<void> {
+    await this.call("initialise_encrypted_vault", vaultPasswordParams(password));
+  }
+
+  public async attachEncryptedVault(password: string): Promise<void> {
+    await this.call("attach_encrypted_vault", vaultPasswordParams(password));
+  }
+
+  public async unlockEncryptedVault(): Promise<void> {
+    await this.call("unlock_encrypted_vault");
+  }
+
+  public async lockEncryptedVault(): Promise<void> {
+    await this.call("lock_encrypted_vault");
   }
 
   public async getAuthUrl(): Promise<string> {
