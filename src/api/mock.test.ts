@@ -73,6 +73,22 @@ describe("mock daemon selective sync", () => {
     });
   });
 
+  it("reports an unavailable Smart Sync backend for platform demos", async () => {
+    const daemon = new MockDaemonApi(
+      "folder",
+      false,
+      false,
+      "dropbox",
+      false,
+      false,
+    );
+
+    expect((await daemon.snapshot()).virtual_files).toMatchObject({
+      backend: "unsupported",
+      supported: false,
+    });
+  });
+
   it("sets the symlink policy as a Boolean property", async () => {
     const daemon = new MockDaemonApi();
 

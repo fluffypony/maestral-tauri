@@ -121,6 +121,7 @@ export class MockDaemonApi implements DaemonApi {
     missingRoot = false,
     provider: StorageProvider = "dropbox",
     encrypted = false,
+    smartSyncSupported = true,
   ) {
     const encryptionEnabled = encrypted || setupPhase === "encryption";
     this.data.provider = provider;
@@ -132,6 +133,10 @@ export class MockDaemonApi implements DaemonApi {
     this.data.encryption_cache_path = encryptionEnabled
       ? "/Users/avery/Library/Application Support/maestral/maestral.cryptomator"
       : "";
+    this.data.virtual_files.backend = smartSyncSupported
+      ? "macos-file-provider"
+      : "unsupported";
+    this.data.virtual_files.supported = smartSyncSupported;
     this.data.setup_phase = setupPhase;
     this.data.pending_link = setupPhase === "link";
     this.data.pending_dropbox_folder = setupPhase === "folder" || setupPhase === "encryption";

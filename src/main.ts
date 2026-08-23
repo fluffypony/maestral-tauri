@@ -23,6 +23,7 @@ async function daemonApi(): Promise<DaemonApi> {
       parameters.has("missing-root"),
       provider === "google_drive" ? provider : "dropbox",
       parameters.has("encryption"),
+      !parameters.has("smart-sync-unavailable"),
     );
   }
   return new TauriDaemonApi();
