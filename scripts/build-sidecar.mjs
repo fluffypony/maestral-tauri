@@ -54,34 +54,50 @@ function assertHostCanBuild(target) {
   }
 }
 
-function assertPythonCanBuild(target, python) {
-  if (process.platform === "darwin") return;
-
-  const targetArchitecture = target.startsWith("aarch64-")
+export function targetArchitecture(target) {
+  return target.startsWith("aarch64-")
     ? "arm64"
     : target.startsWith("x86_64-")
       ? "x64"
       : target.startsWith("i686-")
         ? "x86"
         : null;
-  if (!targetArchitecture) return;
+}
 
-  const machine = run(
+export function pythonPlatformArchitecture(platformTag, pointerBits) {
+  const tag = platformTag.toLowerCase().replaceAll("_", "-");
+  if (/(^|-)aarch64($|-)|(^|-)arm64($|-)/.test(tag)) return "arm64";
+  if (/(^|-)x86-64($|-)|(^|-)amd64($|-)/.test(tag)) return "x64";
+  if (tag === "win32" || /(^|-)(i[3-6]86|x86)($|-)/.test(tag)) return "x86";
+  if (pointerBits === 64 && tag.includes("64")) return "x64";
+  if (pointerBits === 32) return "x86";
+  return null;
+}
+
+function assertPythonCanBuild(target, python) {
+  if (process.platform === "darwin") return;
+
+  const expectedArchitecture = targetArchitecture(target);
+  if (!expectedArchitecture) return;
+
+  const report = run(
     python,
-    ["-c", "import platform; print(platform.machine())"],
+    [
+      "-c",
+      "import json, struct, sysconfig; print(json.dumps({'platform': sysconfig.get_platform(), 'bits': struct.calcsize('P') * 8}))",
+    ],
     { capture: true },
   );
-  const normalisedMachine = machine.toLowerCase();
-  const pythonArchitecture = ["arm64", "aarch64"].includes(normalisedMachine)
-    ? "arm64"
-    : ["amd64", "x86_64"].includes(normalisedMachine)
-      ? "x64"
-      : ["x86", "i386", "i686"].includes(normalisedMachine)
-        ? "x86"
-        : null;
-  if (pythonArchitecture !== targetArchitecture) {
+  let details;
+  try {
+    details = JSON.parse(report);
+  } catch {
+    throw new Error(`Python returned an invalid platform report: ${report}`);
+  }
+  const pythonArchitecture = pythonPlatformArchitecture(details.platform, details.bits);
+  if (pythonArchitecture !== expectedArchitecture) {
     throw new Error(
-      `Python reports ${machine}, but ${target} needs ${targetArchitecture} Python. ` +
+      `Python uses ${details.platform}, but ${target} needs ${expectedArchitecture} Python. ` +
         "Set MAESTRAL_PYTHON or MAESTRAL_TARGET_TRIPLE to a matching architecture.",
     );
   }
