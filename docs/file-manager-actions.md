@@ -6,6 +6,12 @@ This repository contains the broker and the app UI. Native adapters are built fr
 
 On macOS, sign the app and its Finder adapter with the same Apple team. Give both artefacts the `<Apple Team ID>.org.getmaestral.maestral` App Group entitlement. This Team-ID group does not use a provisioning profile. Tauri also gives the bundled sync sidecar this entitlement because it uses one entitlement file for all executables. Unsigned local builds disable the shared mailbox.
 
+On Windows 11, the build selects the Explorer-native DLL architecture. This can differ from the Tauri app architecture on ARM64 Windows. The MSI and NSIS installers place the DLL, helper, assets, and signed identity package beside `maestral.exe`. The MSI provisions the package for all users. The current-user NSIS installer registers it for that user. Both installers remove their registration before they remove the files.
+
+Set `MAESTRAL_WINDOWS_CERTIFICATE_THUMBPRINT` for every Windows bundle. Set `MAESTRAL_WINDOWS_TIMESTAMP_URL` for a release build. The build reads the certificate subject from the current-user or local-machine personal store and uses it as the sparse-package publisher. If the certificate is in another store, set `MAESTRAL_WINDOWS_PACKAGE_PUBLISHER` to its exact subject. Set `MAESTRAL_FILE_ACTIONS_DIR` only when the adapter repository is not beside this repository.
+
+The identity package must use a trusted production certificate for release. For a local package test, create a code-signing certificate and trust its public certificate in `Cert:\CurrentUser\TrustedPeople`. Remove the test certificate and package registration after the test. Microsoft documents the package format, signing, registration, and removal in [Grant package identity by packaging with external location manually](https://learn.microsoft.com/en-us/windows/apps/desktop/modernize/grant-identity-to-nonpackaged-apps).
+
 ## Root manifest
 
 Maestral writes `roots.json` with owner-only access. Its location is:

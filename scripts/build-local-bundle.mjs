@@ -1,4 +1,5 @@
 import { buildSidecar } from "./build-sidecar.mjs";
+import { buildWindowsFileActions } from "./build-windows-file-actions.mjs";
 import { runPnpm } from "./run-pnpm.mjs";
 import { stageSidecar } from "./stage-sidecar.mjs";
 
@@ -9,7 +10,14 @@ if (!["darwin", "linux", "win32"].includes(process.platform)) {
 const { executable, target } = buildSidecar();
 await stageSidecar(executable, target);
 
-const localConfig = JSON.stringify({ bundle: { createUpdaterArtifacts: false } });
+const fileActions =
+  process.platform === "win32" ? buildWindowsFileActions({ target }) : null;
+const localConfig = JSON.stringify({
+  bundle: {
+    createUpdaterArtifacts: false,
+    ...(fileActions?.config.bundle ?? {}),
+  },
+});
 const bundleArgs = process.platform === "darwin" ? ["--bundles", "app"] : [];
 const targetArgs = process.env.MAESTRAL_TARGET_TRIPLE?.trim() ? ["--target", target] : [];
 const result = runPnpm(

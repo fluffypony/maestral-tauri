@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+    <Fragment>
+        <DirectoryRef Id="INSTALLDIR">
+            <Component Id="MaestralFileActionsOwnership" Guid="*">
+                <RegistryKey
+                    Root="HKLM"
+                    Key="Software\Maestral\Maestral\FileActions"
+                    ForceDeleteOnUninstall="yes">
+                    <RegistryValue
+                        Name="PackageName"
+                        Type="string"
+                        Value="org.getmaestral.maestral.fileactions"
+                        KeyPath="yes" />
+                </RegistryKey>
+            </Component>
+        </DirectoryRef>
+
+        <ComponentGroup Id="MaestralFileActionsInstaller">
+            <ComponentRef Id="MaestralFileActionsOwnership" />
+        </ComponentGroup>
+
+        <CustomAction
+            Id="RegisterMaestralFileActions"
+            Directory="INSTALLDIR"
+            Execute="deferred"
+            Impersonate="no"
+            Return="check"
+            ExeCommand="powershell.exe -NoLogo -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File &quot;.\Manage-MaestralFileActions.ps1&quot; -Action Register -AllUsers" />
+        <CustomAction
+            Id="UnregisterMaestralFileActions"
+            Directory="INSTALLDIR"
+            Execute="deferred"
+            Impersonate="no"
+            Return="check"
+            ExeCommand="powershell.exe -NoLogo -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File &quot;.\Manage-MaestralFileActions.ps1&quot; -Action Unregister -AllUsers" />
+
+        <InstallExecuteSequence>
+            <Custom Action="RegisterMaestralFileActions" After="InstallFiles">
+                NOT REMOVE
+            </Custom>
+            <Custom Action="UnregisterMaestralFileActions" Before="RemoveFiles">
+                (REMOVE = "ALL") AND NOT UPGRADINGPRODUCTCODE
+            </Custom>
+        </InstallExecuteSequence>
+    </Fragment>
+</Wix>

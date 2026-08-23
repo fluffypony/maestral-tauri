@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import { buildFinderExtension } from "./build-finder-extension.mjs";
 import { buildSidecar } from "./build-sidecar.mjs";
+import { buildWindowsFileActions } from "./build-windows-file-actions.mjs";
 import { runPnpm } from "./run-pnpm.mjs";
 import { stageSidecar } from "./stage-sidecar.mjs";
 
@@ -29,6 +30,7 @@ if (inlineTargetArgument && !inlineTarget) {
 const argumentTarget = targetFlag >= 0 ? args[targetFlag + 1] : inlineTarget;
 const target = argumentTarget ?? process.env.MAESTRAL_TARGET_TRIPLE?.trim();
 const targetsMacos = target ? target.endsWith("-apple-darwin") : process.platform === "darwin";
+const targetsWindows = target ? target.includes("-windows-") : process.platform === "win32";
 
 if (!["darwin", "linux", "win32"].includes(process.platform)) {
   throw new Error("Release sidecar builds support macOS, Linux, and Windows hosts");
@@ -38,6 +40,12 @@ if (targetsMacos && process.platform !== "darwin") {
 }
 
 const required = ["MAESTRAL_UPDATER_PUBLIC_KEY", "TAURI_SIGNING_PRIVATE_KEY"];
+if (targetsWindows) {
+  required.push(
+    "MAESTRAL_WINDOWS_CERTIFICATE_THUMBPRINT",
+    "MAESTRAL_WINDOWS_TIMESTAMP_URL",
+  );
+}
 const missing = required.filter((name) => !process.env[name]?.trim());
 if (missing.length > 0) {
   throw new Error(`Release build cannot start. Set: ${missing.join(", ")}`);
@@ -73,6 +81,9 @@ if (targetsMacos) {
 
 const sidecar = buildSidecar({ target });
 await stageSidecar(sidecar.executable, sidecar.target);
+const fileActions = targetsWindows
+  ? buildWindowsFileActions({ target: sidecar.target, release: true })
+  : null;
 
 const releaseArgs = [...args];
 if (!argumentTarget && target) releaseArgs.push("--target", target);
@@ -106,6 +117,9 @@ try {
         },
       }),
     );
+  }
+  if (fileActions) {
+    releaseArgs.push("--config", JSON.stringify(fileActions.config));
   }
 
   const result = runPnpm(["tauri", "build", ...releaseArgs], {
