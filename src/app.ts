@@ -2247,7 +2247,7 @@ export class MaestralApp {
     ) return;
     if (this.seenFileActionIds.has(request.requestId)) return;
     if (this.fileActionQueue.length >= 128) {
-      if (request.action !== "view_on_dropbox") void showMainWindow();
+      void showMainWindow();
       this.showToast("Too many file-manager actions are waiting", "error");
       return;
     }
@@ -2257,9 +2257,7 @@ export class MaestralApp {
       if (typeof oldest === "string") this.seenFileActionIds.delete(oldest);
     }
     this.fileActionQueue.push(request);
-    if (this.connection === "disconnected" && request.action !== "view_on_dropbox") {
-      void showMainWindow();
-    }
+    if (this.connection === "disconnected") void showMainWindow();
     void this.drainFileActions();
   }
 
@@ -2277,13 +2275,11 @@ export class MaestralApp {
     this.processingFileAction = true;
     try {
       if (this.snapshot.setup_phase !== "complete") {
-        if (request.action !== "view_on_dropbox") {
-          await showMainWindow();
-          this.showToast(
-            `Finish ${providerLabel(this.snapshot.provider)} setup before you use file-manager actions`,
-            "error",
-          );
-        }
+        await showMainWindow();
+        this.showToast(
+          `Finish ${providerLabel(this.snapshot.provider)} setup before you use file-manager actions`,
+          "error",
+        );
         return;
       }
       if (request.provider !== this.snapshot.provider) {
@@ -2298,7 +2294,15 @@ export class MaestralApp {
           break;
         case "view_on_dropbox": {
           const item = request.items[0]!;
-          await openExternalUrl(dropboxViewUrl(item.providerPath, item.isDirectory));
+          try {
+            await openExternalUrl(dropboxViewUrl(item.providerPath, item.isDirectory));
+          } catch (error) {
+            await showMainWindow();
+            this.showToast(
+              `Could not open this item on Dropbox.com: ${errorMessage(error)}`,
+              "error",
+            );
+          }
           break;
         }
         case "stop_syncing":
