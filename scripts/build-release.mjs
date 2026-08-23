@@ -3,6 +3,7 @@ import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import { buildSidecar } from "./build-sidecar.mjs";
+import { runPnpm } from "./run-pnpm.mjs";
 import { stageSidecar } from "./stage-sidecar.mjs";
 
 const args = process.argv.slice(2);
@@ -72,7 +73,6 @@ if (targetsMacos) {
 const sidecar = buildSidecar({ target });
 await stageSidecar(sidecar.executable, sidecar.target);
 
-const pnpm = process.platform === "win32" ? "pnpm.cmd" : "pnpm";
 const releaseArgs = [...args];
 if (!argumentTarget && target) releaseArgs.push("--target", target);
 const buildEnvironment = { ...process.env };
@@ -92,7 +92,7 @@ try {
     );
   }
 
-  const result = spawnSync(pnpm, ["tauri", "build", ...releaseArgs], {
+  const result = runPnpm(["tauri", "build", ...releaseArgs], {
     env: buildEnvironment,
     stdio: "inherit",
   });

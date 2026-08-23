@@ -54,6 +54,39 @@ function assertHostCanBuild(target) {
   }
 }
 
+function assertPythonCanBuild(target, python) {
+  if (process.platform === "darwin") return;
+
+  const targetArchitecture = target.startsWith("aarch64-")
+    ? "arm64"
+    : target.startsWith("x86_64-")
+      ? "x64"
+      : target.startsWith("i686-")
+        ? "x86"
+        : null;
+  if (!targetArchitecture) return;
+
+  const machine = run(
+    python,
+    ["-c", "import platform; print(platform.machine())"],
+    { capture: true },
+  );
+  const normalisedMachine = machine.toLowerCase();
+  const pythonArchitecture = ["arm64", "aarch64"].includes(normalisedMachine)
+    ? "arm64"
+    : ["amd64", "x86_64"].includes(normalisedMachine)
+      ? "x64"
+      : ["x86", "i386", "i686"].includes(normalisedMachine)
+        ? "x86"
+        : null;
+  if (pythonArchitecture !== targetArchitecture) {
+    throw new Error(
+      `Python reports ${machine}, but ${target} needs ${targetArchitecture} Python. ` +
+        "Set MAESTRAL_PYTHON or MAESTRAL_TARGET_TRIPLE to a matching architecture.",
+    );
+  }
+}
+
 function architectureArgs(target) {
   if (target === "universal-apple-darwin") return ["--target-architecture", "universal2"];
   if (target.startsWith("aarch64-apple-")) return ["--target-architecture", "arm64"];
@@ -75,6 +108,7 @@ export function buildSidecar(options = {}) {
   const buildRoot = resolve(projectRoot, "src-tauri", "target", "sidecar", target);
   const venv = resolve(buildRoot, "venv");
   const python = options.python ?? process.env.MAESTRAL_PYTHON ?? "python3";
+  assertPythonCanBuild(target, python);
   const venvPython = venvExecutable(venv, "python");
   const pyinstaller = venvExecutable(venv, "pyinstaller");
   mkdirSync(buildRoot, { recursive: true });

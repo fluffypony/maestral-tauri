@@ -1,5 +1,5 @@
-import { spawnSync } from "node:child_process";
 import { buildSidecar } from "./build-sidecar.mjs";
+import { runPnpm } from "./run-pnpm.mjs";
 import { stageSidecar } from "./stage-sidecar.mjs";
 
 if (!["darwin", "linux", "win32"].includes(process.platform)) {
@@ -10,11 +10,9 @@ const { executable, target } = buildSidecar();
 await stageSidecar(executable, target);
 
 const localConfig = JSON.stringify({ bundle: { createUpdaterArtifacts: false } });
-const pnpm = process.platform === "win32" ? "pnpm.cmd" : "pnpm";
 const bundleArgs = process.platform === "darwin" ? ["--bundles", "app"] : [];
 const targetArgs = process.env.MAESTRAL_TARGET_TRIPLE?.trim() ? ["--target", target] : [];
-const result = spawnSync(
-  pnpm,
+const result = runPnpm(
   ["tauri", "build", ...bundleArgs, ...targetArgs, "--no-sign", "--config", localConfig],
   { env: process.env, stdio: "inherit" },
 );
