@@ -5,6 +5,7 @@
   Pop $0
   ${If} $0 != 0
     DetailPrint "The Maestral Explorer package ${ACTION} action failed with status $0."
+    SetErrorLevel 1
     SetErrors
     Abort
   ${EndIf}
