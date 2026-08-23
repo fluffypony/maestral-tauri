@@ -94,7 +94,11 @@ export class MockDaemonApi implements DaemonApi {
     setup_phase: "complete",
   };
 
-  public constructor(setupPhase: MockSetupPhase = "complete", syncing = false) {
+  public constructor(
+    setupPhase: MockSetupPhase = "complete",
+    syncing = false,
+    missingRoot = false,
+  ) {
     this.data.setup_phase = setupPhase;
     this.data.pending_link = setupPhase === "link";
     this.data.pending_dropbox_folder = setupPhase === "folder";
@@ -115,6 +119,21 @@ export class MockDaemonApi implements DaemonApi {
         sync_time: 0,
         change_time: now,
       });
+    }
+    if (missingRoot && setupPhase === "complete") {
+      this.data.status = "Paused";
+      this.data.paused = true;
+      this.data.running = false;
+      this.data.fatal_errors = [
+        {
+          error_type: "NoDropboxDirError",
+          title: "Dropbox folder missing",
+          message: "Connect the configured drive, then try again.",
+          dbx_path: null,
+          local_path: null,
+          fatal: true,
+        },
+      ];
     }
   }
 

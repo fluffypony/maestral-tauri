@@ -24,6 +24,7 @@ import {
   latestCompletedSyncTime,
 } from "./features/activity";
 import { EventCursorTracker } from "./features/daemon-session";
+import { canRetryConfiguredRoot, retryConfiguredRoot } from "./features/recovery";
 import {
   actionItemName,
   FileActionRootCoordinator,
@@ -693,15 +694,23 @@ export class MaestralApp {
   private renderActivity(): HTMLElement {
     const snapshot = this.requireSnapshot();
     const status = statusPresentation(snapshot);
+    const canRetryRoot = snapshot.fatal_errors.some(canRetryConfiguredRoot);
     const activities = [...snapshot.activity]
       .sort((a, b) => eventTime(b) - eventTime(a))
       .slice(0, 30);
-    const toggleButton = this.button(
-      snapshot.paused ? "Resume sync" : "Pause sync",
-      "secondary",
-      () => void this.toggleSync(),
-      snapshot.paused ? "play" : "pause",
-    );
+    const toggleButton = canRetryRoot
+      ? this.button(
+          this.busyAction === "retry-root" ? "Retrying…" : "Retry",
+          "primary",
+          () => void this.retryDropboxRoot(),
+          "refresh",
+        )
+      : this.button(
+          snapshot.paused ? "Resume sync" : "Pause sync",
+          "secondary",
+          () => void this.toggleSync(),
+          snapshot.paused ? "play" : "pause",
+        );
     toggleButton.disabled = this.busyAction !== null;
     const openButton = this.button(
       "Open folder",
@@ -709,7 +718,7 @@ export class MaestralApp {
       () => void revealPath(snapshot.dropbox_path),
       "folder",
     );
-    openButton.disabled = !snapshot.dropbox_path;
+    openButton.disabled = !snapshot.dropbox_path || canRetryRoot;
 
     const page = h(
       "div",
@@ -847,6 +856,17 @@ export class MaestralApp {
   }
 
   private renderIssue(issue: SyncIssue): HTMLElement {
+    const action = canRetryConfiguredRoot(issue)
+      ? this.button(
+          this.busyAction === "retry-root" ? "Retrying…" : "Retry",
+          "primary",
+          () => void this.retryDropboxRoot(),
+          "refresh",
+        )
+      : issue.local_path
+        ? this.button("Show file", "quiet", () => void revealPath(issue.local_path!), "folder")
+        : null;
+    if (action) action.disabled = this.busyAction !== null;
     return h(
       "article",
       { className: `issue-card${issue.fatal ? " fatal" : ""}` },
@@ -858,9 +878,7 @@ export class MaestralApp {
         h("p", { text: issue.message }),
         issue.dbx_path ? h("code", { text: issue.dbx_path }) : null,
       ),
-      issue.local_path
-        ? this.button("Show file", "quiet", () => void revealPath(issue.local_path!), "folder")
-        : null,
+      action,
     );
   }
 
@@ -2068,6 +2086,14 @@ export class MaestralApp {
     );
   }
 
+  private async retryDropboxRoot(): Promise<void> {
+    await this.perform(
+      "retry-root",
+      () => retryConfiguredRoot(this.api),
+      "Sync restarted",
+    );
+  }
+
   private async loadRootFolders(force = false): Promise<void> {
     if ((this.foldersLoading || this.folders.length > 0) && !force) return;
     this.foldersLoading = true;
@@ -2479,7 +2505,7 @@ function allIssues(snapshot: AppSnapshot): SyncIssue[] {
 }
 
 function issueIdentity(issue: SyncIssue): string {
-  return `${issue.fatal}:${issue.title}:${issue.message}:${issue.dbx_path ?? ""}:${issue.local_path ?? ""}`;
+  return `${issue.fatal}:${issue.error_type}:${issue.title}:${issue.message}:${issue.dbx_path ?? ""}:${issue.local_path ?? ""}`;
 }
 
 function eventTime(event: SyncEvent): number {

@@ -14,6 +14,7 @@ async function daemonApi(): Promise<DaemonApi> {
     return new MockDaemonApi(
       setup === "link" || setup === "folder" || setup === "selective_sync" ? setup : "complete",
       parameters.has("syncing"),
+      parameters.has("missing-root"),
     );
   }
   return new TauriDaemonApi();

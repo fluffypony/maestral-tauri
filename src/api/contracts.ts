@@ -77,6 +77,7 @@ export interface SyncEvent {
 }
 
 export interface SyncIssue {
+  error_type: string;
   title: string;
   message: string;
   dbx_path: string | null;
@@ -296,8 +297,11 @@ export function parseSyncEvent(value: unknown): SyncEvent {
 }
 
 function parseIssue(value: unknown, fatal: boolean): SyncIssue {
+  const tagged = object(value, "Sync issue");
   const raw = taggedObject(value, "Sync issue");
+  const qualifiedType = string(tagged.class, string(raw.type));
   return {
+    error_type: qualifiedType.split(".").at(-1) ?? "",
     title: string(raw.title, fatal ? "Maestral stopped" : "Could not sync an item"),
     message: string(raw.message),
     dbx_path: typeof raw.dbx_path === "string" ? raw.dbx_path : null,

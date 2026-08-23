@@ -157,6 +157,14 @@ describe("daemon contracts", () => {
           fields: { title: "Could not sync", message: "Access denied", dbx_path: "/Notes.txt" },
         },
       ],
+      fatal_errors: [
+        {
+          __maestral_type__: "api_error",
+          class: "maestral.exceptions.NoDropboxDirError",
+          title: "Dropbox folder missing",
+          message: "Connect the configured drive, then try again.",
+        },
+      ],
     });
 
     expect(snapshot.setup_phase).toBe("selective_sync");
@@ -168,9 +176,15 @@ describe("daemon contracts", () => {
     expect(snapshot.account?.email).toBe("avery@example.com");
     expect(snapshot.space_usage).toEqual({ used: 25, allocated: 100 });
     expect(snapshot.sync_errors[0]).toMatchObject({
+      error_type: "SyncErrorEntry",
       title: "Could not sync",
       message: "Access denied",
       dbx_path: "/Notes.txt",
+    });
+    expect(snapshot.fatal_errors[0]).toMatchObject({
+      error_type: "NoDropboxDirError",
+      title: "Dropbox folder missing",
+      fatal: true,
     });
   });
 
