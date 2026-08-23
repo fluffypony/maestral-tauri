@@ -2,7 +2,7 @@
 
 Finder, Explorer, and Nautilus integrations use the same local mailbox. An adapter reads the root manifest, writes one short-lived request, then activates Maestral with the request ID. It never puts a selected path on the command line.
 
-This repository contains the broker and the app UI. Native adapters are a separate release unit.
+This repository contains the broker and the app UI. Native adapters are built from the separate `maestral-file-actions` release unit. The signed macOS release embeds its Finder Sync extension in `Contents/PlugIns`.
 
 On macOS, sign the app and its Finder adapter with the same Apple team. Give both artefacts the `<Apple Team ID>.org.getmaestral.maestral` App Group entitlement. This Team-ID group does not use a provisioning profile. Tauri also gives the bundled sync sidecar this entitlement because it uses one entitlement file for all executables. Unsigned local builds disable the shared mailbox.
 

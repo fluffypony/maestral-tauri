@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
+import { buildFinderExtension } from "./build-finder-extension.mjs";
 import { buildSidecar } from "./build-sidecar.mjs";
 import { runPnpm } from "./run-pnpm.mjs";
 import { stageSidecar } from "./stage-sidecar.mjs";
@@ -83,12 +84,27 @@ try {
     temporaryDirectory = mkdtempSync(join(tmpdir(), "maestral-release-"));
     const entitlementsPath = join(temporaryDirectory, "Entitlements.plist");
     writeFileSync(entitlementsPath, macosEntitlements(macosAppGroup), { mode: 0o600 });
+    const finderExtensionPath = buildFinderExtension({
+      buildDirectory: temporaryDirectory,
+      groupId: macosAppGroup,
+      signingIdentity: process.env.APPLE_SIGNING_IDENTITY.trim(),
+      target,
+    });
     buildEnvironment.MAESTRAL_MACOS_APP_GROUP_ID = macosAppGroup;
     releaseArgs.push(
       "--features",
       "macos-app-group",
       "--config",
-      JSON.stringify({ bundle: { macOS: { entitlements: entitlementsPath } } }),
+      JSON.stringify({
+        bundle: {
+          macOS: {
+            entitlements: entitlementsPath,
+            files: {
+              "PlugIns/MaestralFinderSync.appex": finderExtensionPath,
+            },
+          },
+        },
+      }),
     );
   }
 
@@ -162,6 +178,38 @@ function verifyMacosBundle(appPath, groupId, teamId) {
     if (!entitlements.includes(`<string>${groupId}</string>`)) {
       throw new Error(`${executable} does not claim the ${groupId} App Group.`);
     }
+  }
+
+  const extensionPath = join(appPath, "Contents", "PlugIns", "MaestralFinderSync.appex");
+  if (!existsSync(extensionPath)) {
+    throw new Error(`The Finder extension is missing: ${extensionPath}`);
+  }
+  if (existsSync(join(extensionPath, "Contents", "embedded.provisionprofile"))) {
+    throw new Error("The Finder extension must not contain a provisioning profile.");
+  }
+  const extensionSignature = runChecked("codesign", [
+    "--display",
+    "--verbose=4",
+    extensionPath,
+  ]);
+  if (!extensionSignature.includes(`TeamIdentifier=${teamId}`)) {
+    throw new Error(`The Finder extension is not signed by Apple team ${teamId}.`);
+  }
+  if (!extensionSignature.includes("Authority=Developer ID Application:")) {
+    throw new Error("The Finder extension does not have a Developer ID Application signature.");
+  }
+  const extensionEntitlements = runChecked("codesign", [
+    "--display",
+    "--entitlements",
+    "-",
+    "--xml",
+    extensionPath,
+  ]);
+  if (!extensionEntitlements.includes(`<string>${groupId}</string>`)) {
+    throw new Error(`The Finder extension does not claim the ${groupId} App Group.`);
+  }
+  if (!extensionEntitlements.includes("<key>com.apple.security.app-sandbox</key>")) {
+    throw new Error("The Finder extension is not sandboxed.");
   }
 }
 
