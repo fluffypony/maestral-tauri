@@ -38,6 +38,44 @@ export interface FileActionRootRegistration {
   ignoreSymlinks: boolean;
 }
 
+type RegisterFileActionRoot = (registration: FileActionRootRegistration) => Promise<void>;
+type UnregisterFileActionRoot = (rootId: string) => Promise<void>;
+
+export class FileActionRootCoordinator {
+  private registeredRootId: string | null = null;
+  private update: Promise<void> = Promise.resolve();
+
+  public constructor(
+    private readonly registerRoot: RegisterFileActionRoot,
+    private readonly unregisterRoot: UnregisterFileActionRoot,
+  ) {}
+
+  public sync(registration: FileActionRootRegistration | null): Promise<void> {
+    const update = this.update
+      .catch(() => undefined)
+      .then(() => this.apply(registration));
+    this.update = update;
+    return update;
+  }
+
+  private async apply(registration: FileActionRootRegistration | null): Promise<void> {
+    if (!registration) {
+      if (this.registeredRootId) {
+        await this.unregisterRoot(this.registeredRootId);
+        this.registeredRootId = null;
+      }
+      return;
+    }
+
+    if (this.registeredRootId && this.registeredRootId !== registration.rootId) {
+      await this.unregisterRoot(this.registeredRootId);
+      this.registeredRootId = null;
+    }
+    await this.registerRoot(registration);
+    this.registeredRootId = registration.rootId;
+  }
+}
+
 export type StopSyncPlan =
   | { kind: "apply"; mode: SelectiveSyncMode; paths: string[] }
   | { kind: "choose"; reason: string }

@@ -2,11 +2,95 @@ import { describe, expect, it } from "vitest";
 import type { SharedLink } from "../api/contracts";
 import {
   actionItemName,
+  FileActionRootCoordinator,
   linkText,
   parseFileActionRequest,
   stopSyncPlan,
   usableDirectLink,
 } from "./file-actions";
+
+const registration = {
+  rootId: "dropbox:maestral",
+  provider: "dropbox",
+  configName: "maestral",
+  localPath: "/Users/avery/Dropbox (Maestral)",
+  ignoreSymlinks: false,
+};
+
+describe("file action root coordination", () => {
+  it("does not touch the mailbox before a root is registered", async () => {
+    const calls: string[] = [];
+    const roots = new FileActionRootCoordinator(
+      async () => {
+        calls.push("register");
+      },
+      async () => {
+        calls.push("unregister");
+      },
+    );
+
+    await roots.sync(null);
+
+    expect(calls).toEqual([]);
+  });
+
+  it("serialises registration and removal", async () => {
+    const calls: string[] = [];
+    const roots = new FileActionRootCoordinator(
+      async (root) => {
+        calls.push(`register:${root.rootId}`);
+      },
+      async (rootId) => {
+        calls.push(`unregister:${rootId}`);
+      },
+    );
+
+    const added = roots.sync(registration);
+    const removed = roots.sync(null);
+    await Promise.all([added, removed]);
+
+    expect(calls).toEqual([
+      "register:dropbox:maestral",
+      "unregister:dropbox:maestral",
+    ]);
+  });
+
+  it("recovers after a failed update", async () => {
+    let attempts = 0;
+    const roots = new FileActionRootCoordinator(
+      async () => {
+        attempts += 1;
+        if (attempts === 1) throw new Error("unavailable");
+      },
+      async () => undefined,
+    );
+
+    await expect(roots.sync(registration)).rejects.toThrow("unavailable");
+    await expect(roots.sync(registration)).resolves.toBeUndefined();
+    expect(attempts).toBe(2);
+  });
+
+  it("removes an old root before it registers a replacement", async () => {
+    const calls: string[] = [];
+    const roots = new FileActionRootCoordinator(
+      async (root) => {
+        calls.push(`register:${root.rootId}`);
+      },
+      async (rootId) => {
+        calls.push(`unregister:${rootId}`);
+      },
+    );
+
+    await roots.sync(registration);
+    await roots.sync({ ...registration, rootId: "dropbox:personal" });
+
+    expect(calls).toEqual([
+      "register:dropbox:maestral",
+      "unregister:dropbox:maestral",
+      "register:dropbox:personal",
+    ]);
+  });
+});
 
 const requestId = "d9428888-122b-4f94-8f4f-4b80f0b98811";
 

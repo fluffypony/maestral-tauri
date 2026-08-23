@@ -34,6 +34,7 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_process::init())
         .plugin(updater.build())
+        .manage(file_actions::FileActionActivationQueue::default())
         .manage(file_actions::FileActionBroker::default())
         .manage(sidecar::SidecarState::default())
         .manage(tray::TrayState::default())
@@ -41,7 +42,7 @@ pub fn run() {
             tray::setup(app)?;
             migrations::remove_stale_launch_agents(app.handle());
             let args: Vec<_> = std::env::args().collect();
-            file_actions::handle_startup(app.handle(), &args);
+            file_actions::start_activation_worker(app.handle(), &args)?;
             Ok(())
         })
         .on_window_event(|window, event| {

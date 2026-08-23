@@ -4,11 +4,13 @@ Finder, Explorer, and Nautilus integrations use the same local mailbox. An adapt
 
 This repository contains the broker and the app UI. Native adapters are a separate release unit.
 
+On macOS, sign the app and its Finder adapter with the same Apple team. Give both artefacts the `<Apple Team ID>.org.getmaestral.maestral` App Group entitlement. This Team-ID group does not use a provisioning profile. Tauri also gives the bundled sync sidecar this entitlement because it uses one entitlement file for all executables. Unsigned local builds disable the shared mailbox.
+
 ## Root manifest
 
 Maestral writes `roots.json` with owner-only access. Its location is:
 
-- macOS: `~/Library/Group Containers/group.org.getmaestral.maestral/FileActions/roots.json`
+- macOS: `~/Library/Group Containers/<Apple Team ID>.org.getmaestral.maestral/FileActions/roots.json`
 - Linux: `$XDG_RUNTIME_DIR/maestral/file-actions/roots.json`, with the app data directory as a fallback
 - Windows: `%LOCALAPPDATA%\Maestral\FileActions\roots.json`
 

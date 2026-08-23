@@ -26,6 +26,7 @@ import {
 import { EventCursorTracker } from "./features/daemon-session";
 import {
   actionItemName,
+  FileActionRootCoordinator,
   linkText,
   stopSyncPlan,
   usableDirectLink,
@@ -135,6 +136,10 @@ export class MaestralApp {
   private readonly seenFileActionIds = new Set<string>();
   private processingFileAction = false;
   private selectiveActionItems: FileActionItem[] = [];
+  private readonly fileActionRoots = new FileActionRootCoordinator(
+    registerFileActionRoot,
+    unregisterFileActionRoot,
+  );
   private update: UpdateState = {
     checking: false,
     available: null,
@@ -198,10 +203,10 @@ export class MaestralApp {
       this.knownIssues = new Set(allIssues(this.snapshot).map(issueIdentity));
       this.connection = "connected";
       this.selectedLocalPath ||= this.snapshot.dropbox_path;
-      await this.syncFileActionRoot().catch((error) => {
+      this.render();
+      void this.syncFileActionRoot().catch((error) => {
         this.showToast(`File-manager actions are unavailable: ${errorMessage(error)}`, "error");
       });
-      this.render();
       void this.syncTray();
       if (this.snapshot.setup_phase === "selective_sync") void this.loadRootFolders();
       void this.pollStatus(generation);
@@ -312,7 +317,7 @@ export class MaestralApp {
     this.connection = "disconnected";
     this.connectionError = errorMessage(error);
     if (this.fileActionQueue.length > 0) void showMainWindow();
-    void unregisterFileActionRoot(this.fileActionRootId()).catch(() => undefined);
+    void this.syncFileActionRoot().catch(() => undefined);
     this.render();
     void this.api.updateTray({
       configName: this.api.configName,
@@ -1675,7 +1680,7 @@ export class MaestralApp {
     return `dropbox:${this.api.configName}`;
   }
 
-  private async syncFileActionRoot(): Promise<void> {
+  private syncFileActionRoot(): Promise<void> {
     const snapshot = this.snapshot;
     if (
       this.connection !== "connected" ||
@@ -1683,11 +1688,11 @@ export class MaestralApp {
       snapshot.setup_phase !== "complete" ||
       !snapshot.dropbox_path
     ) {
-      await unregisterFileActionRoot(this.fileActionRootId());
-      return;
+      return this.fileActionRoots.sync(null);
     }
-    await registerFileActionRoot({
-      rootId: this.fileActionRootId(),
+    const rootId = this.fileActionRootId();
+    return this.fileActionRoots.sync({
+      rootId,
       provider: "dropbox",
       configName: this.api.configName,
       localPath: snapshot.dropbox_path,

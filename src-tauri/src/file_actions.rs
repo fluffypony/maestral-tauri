@@ -1,13 +1,13 @@
 use crate::{rpc, tray};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::env;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::{AppHandle, Emitter, Manager};
+use tokio::sync::mpsc::{self, error::TrySendError};
 use unicode_normalization::UnicodeNormalization;
 use uuid::Uuid;
 
@@ -23,6 +23,12 @@ const MAX_REQUEST_LIFETIME_MS: u64 = 30_000;
 const MAX_CLOCK_SKEW_MS: u64 = 5_000;
 const MANIFEST_LIFETIME_MS: u64 = 120_000;
 const MAX_ROOT_ID_BYTES: usize = 192;
+#[cfg(all(target_os = "macos", feature = "macos-app-group"))]
+const MACOS_APP_GROUP_ID: &str = env!("MAESTRAL_MACOS_APP_GROUP_ID");
+#[cfg(all(target_os = "macos", not(feature = "macos-app-group")))]
+const FILE_ACTION_ROOT_REGISTRATION_ENABLED: bool = false;
+#[cfg(any(not(target_os = "macos"), feature = "macos-app-group"))]
+const FILE_ACTION_ROOT_REGISTRATION_ENABLED: bool = true;
 
 #[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -114,32 +120,31 @@ pub struct FileActionBroker {
     inner: Mutex<BrokerInner>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct ActivationDisposition {
-    consumed: bool,
-    show_window: bool,
+pub struct FileActionActivationQueue {
+    sender: mpsc::Sender<Uuid>,
+    receiver: Mutex<Option<mpsc::Receiver<Uuid>>>,
 }
 
-impl ActivationDisposition {
-    const NOT_AN_ACTION: Self = Self {
-        consumed: false,
-        show_window: true,
-    };
-
-    const INVALID_ACTION: Self = Self {
-        consumed: true,
-        show_window: false,
-    };
+impl Default for FileActionActivationQueue {
+    fn default() -> Self {
+        let (sender, receiver) = mpsc::channel(MAX_PENDING_ACTIONS);
+        Self {
+            sender,
+            receiver: Mutex::new(Some(receiver)),
+        }
+    }
 }
 
 impl FileActionBroker {
-    fn register_root(
+    fn register_root<F>(
         &self,
-        mailbox: &Path,
         registration: RootRegistration,
         now_ms: u64,
-    ) -> Result<usize, String> {
-        ensure_mailbox(mailbox).map_err(display_error)?;
+        mailbox_path: F,
+    ) -> Result<usize, String>
+    where
+        F: FnOnce() -> Result<PathBuf, String>,
+    {
         let root = validate_root(registration).map_err(display_error)?;
         let mut inner = self.lock()?;
         let changed = inner
@@ -152,7 +157,9 @@ impl FileActionBroker {
         if roots.len() > MAX_REGISTERED_ROOTS {
             return Err("Too many file action roots are registered".to_owned());
         }
-        write_manifest(mailbox, &roots, now_ms).map_err(display_error)?;
+        let mailbox = mailbox_path()?;
+        ensure_mailbox(&mailbox).map_err(display_error)?;
+        write_manifest(&mailbox, &roots, now_ms).map_err(display_error)?;
         inner.roots = roots;
         if changed {
             inner.ready.retain(|action| action.root_id != root_id);
@@ -163,13 +170,23 @@ impl FileActionBroker {
         Ok(inner.ready.len() - before)
     }
 
-    fn unregister_root(&self, mailbox: &Path, root_id: &str, now_ms: u64) -> Result<(), String> {
-        ensure_mailbox(mailbox).map_err(display_error)?;
+    fn unregister_root<F>(&self, root_id: &str, now_ms: u64, mailbox_path: F) -> Result<(), String>
+    where
+        F: FnOnce() -> Result<PathBuf, String>,
+    {
         validate_root_id(root_id).map_err(display_error)?;
         let mut inner = self.lock()?;
+        if !inner.roots.contains_key(root_id) {
+            inner.pending.retain(|request| request.root_id != root_id);
+            inner.ready.retain(|action| action.root_id != root_id);
+            prune_state(&mut inner, now_ms);
+            return Ok(());
+        }
+        let mailbox = mailbox_path()?;
+        validate_mailbox(&mailbox).map_err(display_error)?;
         let mut roots = inner.roots.clone();
         roots.remove(root_id);
-        write_manifest(mailbox, &roots, now_ms).map_err(display_error)?;
+        write_manifest(&mailbox, &roots, now_ms).map_err(display_error)?;
         inner.roots = roots;
         inner.pending.retain(|request| request.root_id != root_id);
         inner.ready.retain(|action| action.root_id != root_id);
@@ -178,7 +195,7 @@ impl FileActionBroker {
     }
 
     fn ingest(&self, mailbox: &Path, token: Uuid, now_ms: u64) -> Result<FileAction, String> {
-        ensure_mailbox(mailbox).map_err(display_error)?;
+        validate_mailbox(mailbox).map_err(display_error)?;
         let request = claim_request(mailbox, token).map_err(display_error)?;
         validate_request(&request, token, now_ms).map_err(display_error)?;
 
@@ -223,13 +240,22 @@ impl FileActionBroker {
 }
 
 #[tauri::command]
-pub fn register_file_action_root(
+pub async fn register_file_action_root(
     app: AppHandle,
-    state: State<'_, FileActionBroker>,
     registration: RootRegistration,
 ) -> Result<(), String> {
-    let mailbox = mailbox_path(&app)?;
-    let queued = state.register_root(&mailbox, registration, now_ms()?)?;
+    if !FILE_ACTION_ROOT_REGISTRATION_ENABLED {
+        return Ok(());
+    }
+
+    let task_app = app.clone();
+    let queued = tauri::async_runtime::spawn_blocking(move || {
+        task_app
+            .state::<FileActionBroker>()
+            .register_root(registration, now_ms()?, || mailbox_path(&task_app))
+    })
+    .await
+    .map_err(|error| format!("The file action worker failed: {error}"))??;
     if queued > 0 {
         app.emit("file-action-ready", ())
             .map_err(|error| error.to_string())?;
@@ -238,65 +264,121 @@ pub fn register_file_action_root(
 }
 
 #[tauri::command]
-pub fn unregister_file_action_root(
-    app: AppHandle,
-    state: State<'_, FileActionBroker>,
-    root_id: String,
-) -> Result<(), String> {
-    state.unregister_root(&mailbox_path(&app)?, &root_id, now_ms()?)
+pub async fn unregister_file_action_root(app: AppHandle, root_id: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        app.state::<FileActionBroker>()
+            .unregister_root(&root_id, now_ms()?, || mailbox_path(&app))
+    })
+    .await
+    .map_err(|error| format!("The file action worker failed: {error}"))?
 }
 
 #[tauri::command]
-pub fn take_file_actions(
-    state: State<'_, FileActionBroker>,
-) -> Result<Vec<ReadyFileAction>, String> {
-    state.take()
+pub async fn take_file_actions(app: AppHandle) -> Result<Vec<ReadyFileAction>, String> {
+    tauri::async_runtime::spawn_blocking(move || app.state::<FileActionBroker>().take())
+        .await
+        .map_err(|error| format!("The file action worker failed: {error}"))?
 }
 
 #[tauri::command]
 pub fn show_main_window(app: AppHandle) {
-    tray::show_main_window(&app);
+    let _ = show_main_window_on_main_thread(&app);
+}
+
+impl FileActionActivationQueue {
+    fn start(&self, app: &AppHandle, startup_token: Option<Uuid>) -> Result<(), String> {
+        let mut receiver = self
+            .receiver
+            .lock()
+            .map_err(|_| "The file action queue is not available".to_owned())?
+            .take()
+            .ok_or_else(|| "The file action queue is already running".to_owned())?;
+
+        let worker_app = app.clone();
+        tauri::async_runtime::spawn(async move {
+            if let Some(token) = startup_token
+                && let Err(error) = process_activation(&worker_app, token).await
+            {
+                eprintln!("File action activation failed: {error}");
+            }
+            while let Some(token) = receiver.recv().await {
+                if let Err(error) = process_activation(&worker_app, token).await {
+                    eprintln!("File action activation failed: {error}");
+                }
+            }
+        });
+        Ok(())
+    }
+
+    fn enqueue(&self, token: Uuid) -> Result<(), String> {
+        self.sender.try_send(token).map_err(|error| match error {
+            TrySendError::Full(_) => "The file action queue is full".to_owned(),
+            TrySendError::Closed(_) => "The file action queue is not available".to_owned(),
+        })
+    }
+}
+
+pub fn start_activation_worker(app: &AppHandle, args: &[String]) -> Result<(), String> {
+    let startup_token = match activation_token(args) {
+        Ok(None) => None,
+        Ok(Some(token)) => {
+            hide_main_window(app);
+            Some(token)
+        }
+        Err(_) => {
+            hide_main_window(app);
+            None
+        }
+    };
+    app.state::<FileActionActivationQueue>()
+        .start(app, startup_token)
 }
 
 pub fn handle_second_instance(app: &AppHandle, args: &[String]) {
-    let disposition = handle_activation(app, args);
-    if !disposition.consumed || disposition.show_window {
-        tray::show_main_window(app);
+    match activation_token(args) {
+        Ok(None) => {
+            let _ = show_main_window_on_main_thread(app);
+        }
+        Ok(Some(token)) => {
+            if app
+                .state::<FileActionActivationQueue>()
+                .enqueue(token)
+                .is_err()
+            {
+                let _ = show_main_window_on_main_thread(app);
+            }
+        }
+        Err(_) => {}
     }
 }
 
-pub fn handle_startup(app: &AppHandle, args: &[String]) {
-    let disposition = handle_activation(app, args);
-    if disposition.consumed
-        && !disposition.show_window
-        && let Some(window) = app.get_webview_window("main")
-    {
+async fn process_activation(app: &AppHandle, token: Uuid) -> Result<(), String> {
+    let task_app = app.clone();
+    let action = tauri::async_runtime::spawn_blocking(move || {
+        let mailbox = mailbox_path(&task_app)?;
+        task_app
+            .state::<FileActionBroker>()
+            .ingest(&mailbox, token, now_ms()?)
+    })
+    .await
+    .map_err(|error| format!("The file action worker failed: {error}"))??;
+    app.emit("file-action-ready", ())
+        .map_err(|error| error.to_string())?;
+    if action.needs_window() {
+        show_main_window_on_main_thread(app)?;
+    }
+    Ok(())
+}
+
+fn show_main_window_on_main_thread(app: &AppHandle) -> Result<(), String> {
+    let window_app = app.clone();
+    app.run_on_main_thread(move || tray::show_main_window(&window_app))
+        .map_err(|error| error.to_string())
+}
+
+fn hide_main_window(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
         let _ = window.hide();
-    }
-}
-
-fn handle_activation(app: &AppHandle, args: &[String]) -> ActivationDisposition {
-    let token = match activation_token(args) {
-        Ok(Some(token)) => token,
-        Ok(None) => return ActivationDisposition::NOT_AN_ACTION,
-        Err(_) => return ActivationDisposition::INVALID_ACTION,
-    };
-    let mailbox = match mailbox_path(app) {
-        Ok(path) => path,
-        Err(_) => return ActivationDisposition::INVALID_ACTION,
-    };
-    let now = match now_ms() {
-        Ok(now) => now,
-        Err(_) => return ActivationDisposition::INVALID_ACTION,
-    };
-    let action = match app.state::<FileActionBroker>().ingest(&mailbox, token, now) {
-        Ok(action) => action,
-        Err(_) => return ActivationDisposition::INVALID_ACTION,
-    };
-    let _ = app.emit("file-action-ready", ());
-    ActivationDisposition {
-        consumed: true,
-        show_window: action.needs_window(),
     }
 }
 
@@ -328,15 +410,12 @@ fn activation_token(args: &[String]) -> Result<Option<Uuid>, &'static str> {
 fn mailbox_path(_app: &AppHandle) -> Result<PathBuf, String> {
     #[cfg(target_os = "macos")]
     {
-        let home = env::var_os("HOME").ok_or_else(|| "HOME is not set".to_owned())?;
-        return Ok(PathBuf::from(home)
-            .join("Library/Group Containers/group.org.getmaestral.maestral")
-            .join("FileActions"));
+        return macos_mailbox_path();
     }
 
     #[cfg(target_os = "linux")]
     {
-        if let Some(runtime) = env::var_os("XDG_RUNTIME_DIR") {
+        if let Some(runtime) = std::env::var_os("XDG_RUNTIME_DIR") {
             let runtime = PathBuf::from(runtime);
             validate_runtime_directory(&runtime).map_err(display_error)?;
             return Ok(runtime.join("maestral").join("file-actions"));
@@ -351,7 +430,7 @@ fn mailbox_path(_app: &AppHandle) -> Result<PathBuf, String> {
     #[cfg(windows)]
     {
         let local =
-            env::var_os("LOCALAPPDATA").ok_or_else(|| "LOCALAPPDATA is not set".to_owned())?;
+            std::env::var_os("LOCALAPPDATA").ok_or_else(|| "LOCALAPPDATA is not set".to_owned())?;
         return Ok(PathBuf::from(local).join("Maestral").join("FileActions"));
     }
 
@@ -360,6 +439,25 @@ fn mailbox_path(_app: &AppHandle) -> Result<PathBuf, String> {
         .app_local_data_dir()
         .map(|path| path.join("file-actions"))
         .map_err(|error| error.to_string())
+}
+
+#[cfg(all(target_os = "macos", feature = "macos-app-group"))]
+fn macos_mailbox_path() -> Result<PathBuf, String> {
+    use objc2_foundation::{NSFileManager, NSString};
+
+    let identifier = NSString::from_str(MACOS_APP_GROUP_ID);
+    let container = NSFileManager::defaultManager()
+        .containerURLForSecurityApplicationGroupIdentifier(&identifier)
+        .ok_or_else(|| "The macOS App Group container is unavailable".to_owned())?;
+    let path = container
+        .to_file_path()
+        .ok_or_else(|| "The macOS App Group container URL is invalid".to_owned())?;
+    Ok(path.join("FileActions"))
+}
+
+#[cfg(all(target_os = "macos", not(feature = "macos-app-group")))]
+fn macos_mailbox_path() -> Result<PathBuf, String> {
+    Err("File-manager actions require a signed macOS release".to_owned())
 }
 
 #[cfg(target_os = "linux")]
@@ -380,6 +478,12 @@ fn ensure_mailbox(mailbox: &Path) -> io::Result<()> {
     ensure_private_directory(mailbox)?;
     ensure_private_directory(&mailbox.join("requests"))?;
     ensure_private_directory(&mailbox.join("processing"))
+}
+
+fn validate_mailbox(mailbox: &Path) -> io::Result<()> {
+    validate_private_directory(mailbox)?;
+    validate_private_directory(&mailbox.join("requests"))?;
+    validate_private_directory(&mailbox.join("processing"))
 }
 
 fn ensure_private_directory(path: &Path) -> io::Result<()> {
@@ -1235,7 +1339,7 @@ mod tests {
             fs::write(root.join("Projects").join("notes.txt"), b"notes").unwrap();
             let broker = FileActionBroker::default();
             broker
-                .register_root(&mailbox, registration("root-a", &root), NOW)
+                .register_root(registration("root-a", &root), NOW, || Ok(mailbox.clone()))
                 .unwrap();
             Self {
                 temp,
@@ -1330,7 +1434,9 @@ mod tests {
         let broker = FileActionBroker::default();
         let mut provider_root = registration("root-a", &root);
         provider_root.provider = "nextcloud-files".to_owned();
-        broker.register_root(&mailbox, provider_root, NOW).unwrap();
+        broker
+            .register_root(provider_root, NOW, || Ok(mailbox.clone()))
+            .unwrap();
 
         let manifest: serde_json::Value =
             serde_json::from_slice(&fs::read(mailbox.join("roots.json")).unwrap()).unwrap();
@@ -1339,8 +1445,79 @@ mod tests {
         for provider in ["", "Dropbox", "provider.name", &"x".repeat(33)] {
             let mut invalid = registration("root-b", &root);
             invalid.provider = provider.to_owned();
-            assert!(broker.register_root(&mailbox, invalid, NOW).is_err());
+            assert!(
+                broker
+                    .register_root(invalid, NOW, || Ok(mailbox.clone()))
+                    .is_err()
+            );
         }
+    }
+
+    #[test]
+    fn invalid_inputs_do_not_create_a_mailbox() {
+        let temp = tempfile::tempdir().unwrap();
+        let mailbox = temp.path().join("missing-mailbox");
+        let root = temp.path().join("root");
+        fs::create_dir(&root).unwrap();
+        let broker = FileActionBroker::default();
+        let mut invalid = registration("", &root);
+        invalid.provider = "Dropbox".to_owned();
+        let mut resolved = false;
+
+        assert!(
+            broker
+                .register_root(invalid, NOW, || {
+                    resolved = true;
+                    Ok(mailbox.clone())
+                })
+                .is_err()
+        );
+        assert!(broker.ingest(&mailbox, Uuid::new_v4(), NOW).is_err());
+        assert!(!resolved);
+        assert!(!mailbox.exists());
+    }
+
+    #[test]
+    fn absent_root_removal_clears_queued_actions_without_resolving_the_mailbox() {
+        let temp = tempfile::tempdir().unwrap();
+        let mailbox = temp.path().join("mailbox");
+        let selected = temp.path().join("selected.txt");
+        fs::write(&selected, b"selected").unwrap();
+        let broker = FileActionBroker::default();
+        let token = Uuid::new_v4();
+        write_request(
+            &mailbox,
+            token,
+            json!({
+                "version": 1,
+                "id": token,
+                "rootId": "root-a",
+                "action": "copy_link",
+                "paths": [selected],
+                "createdAtMs": NOW,
+                "expiresAtMs": NOW + 5_000,
+            }),
+        );
+        broker.ingest(&mailbox, token, NOW).unwrap();
+        assert_eq!(broker.lock().unwrap().pending.len(), 1);
+        let mut resolved = false;
+
+        broker
+            .unregister_root("root-a", NOW, || {
+                resolved = true;
+                Err("The mailbox must not be resolved".to_owned())
+            })
+            .unwrap();
+
+        assert!(!resolved);
+        assert!(broker.lock().unwrap().pending.is_empty());
+    }
+
+    #[cfg(all(target_os = "macos", not(feature = "macos-app-group")))]
+    #[test]
+    fn unsigned_macos_build_disables_the_shared_mailbox() {
+        let error = macos_mailbox_path().unwrap_err();
+        assert!(error.contains("signed macOS release"));
     }
 
     #[test]
@@ -1370,7 +1547,7 @@ mod tests {
         assert!(broker.take().unwrap().is_empty());
         assert_eq!(
             broker
-                .register_root(&mailbox, registration("root-a", &root), NOW)
+                .register_root(registration("root-a", &root), NOW, || Ok(mailbox.clone()))
                 .unwrap(),
             1
         );
@@ -1464,7 +1641,9 @@ mod tests {
         fs::create_dir(&second).unwrap();
         fixture
             .broker
-            .register_root(&fixture.mailbox, registration("root-b", &second), NOW)
+            .register_root(registration("root-b", &second), NOW, || {
+                Ok(fixture.mailbox.clone())
+            })
             .unwrap();
 
         for selected in [collision, second] {
@@ -1708,6 +1887,43 @@ mod tests {
     }
 
     #[test]
+    fn buffers_early_activation_tokens_in_fifo_order() {
+        let queue = FileActionActivationQueue::default();
+        let first = Uuid::new_v4();
+        let second = Uuid::new_v4();
+        queue.enqueue(first).unwrap();
+        queue.enqueue(second).unwrap();
+
+        let mut receiver = queue.receiver.lock().unwrap().take().unwrap();
+        assert_eq!(receiver.try_recv(), Ok(first));
+        assert_eq!(receiver.try_recv(), Ok(second));
+    }
+
+    #[test]
+    fn bounds_the_activation_queue() {
+        let queue = FileActionActivationQueue::default();
+        for _ in 0..MAX_PENDING_ACTIONS {
+            queue.enqueue(Uuid::new_v4()).unwrap();
+        }
+
+        assert_eq!(
+            queue.enqueue(Uuid::new_v4()),
+            Err("The file action queue is full".to_owned())
+        );
+    }
+
+    #[test]
+    fn reports_a_closed_activation_queue() {
+        let queue = FileActionActivationQueue::default();
+        drop(queue.receiver.lock().unwrap().take().unwrap());
+
+        assert_eq!(
+            queue.enqueue(Uuid::new_v4()),
+            Err("The file action queue is not available".to_owned())
+        );
+    }
+
+    #[test]
     fn writes_an_atomic_private_root_manifest_and_unregisters_roots() {
         let fixture = Fixture::new();
         let manifest_path = fixture.mailbox.join("roots.json");
@@ -1729,7 +1945,7 @@ mod tests {
 
         fixture
             .broker
-            .unregister_root(&fixture.mailbox, "root-a", NOW + 1)
+            .unregister_root("root-a", NOW + 1, || Ok(fixture.mailbox.clone()))
             .unwrap();
         let manifest: serde_json::Value =
             serde_json::from_slice(&fs::read(manifest_path).unwrap()).unwrap();

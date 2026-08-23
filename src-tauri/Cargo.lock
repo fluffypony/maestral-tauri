@@ -2164,6 +2164,7 @@ name = "maestral-tauri"
 version = "0.1.0"
 dependencies = [
  "libc",
+ "objc2-foundation",
  "serde",
  "serde_json",
  "tauri",

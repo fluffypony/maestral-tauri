@@ -71,7 +71,7 @@ pnpm release:build
 
 The release command builds and stages the sidecar before it runs Tauri. It stops before the build when an updater key is missing. Set `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` when the private key has a password.
 
-macOS releases also require `APPLE_SIGNING_IDENTITY` and one complete set of Apple notarisation credentials. Use either `APPLE_API_ISSUER`, `APPLE_API_KEY`, and `APPLE_API_KEY_PATH`, or `APPLE_ID`, `APPLE_PASSWORD`, and `APPLE_TEAM_ID`. Keep all private values outside the repository.
+macOS releases also require `APPLE_SIGNING_IDENTITY`, `APPLE_TEAM_ID`, and one complete set of Apple notarisation credentials. Use either `APPLE_API_ISSUER`, `APPLE_API_KEY`, and `APPLE_API_KEY_PATH`, or `APPLE_ID` and `APPLE_PASSWORD`. The build creates a Team-ID App Group entitlement, then checks both executable signatures. It does not use a provisioning profile. Keep all private values outside the repository.
 
 The config creates a DMG on macOS, deb, RPM, and AppImage packages on Linux, and Windows installers. It also creates signed updater artefacts for the GitHub release endpoint.
 

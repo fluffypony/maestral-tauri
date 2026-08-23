@@ -1,21 +1,64 @@
 import { spawnSync } from "node:child_process";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { isAbsolute, join, resolve } from "node:path";
 import { buildSidecar } from "./build-sidecar.mjs";
 import { stageSidecar } from "./stage-sidecar.mjs";
 
-const targetFlag = process.argv.indexOf("--target");
-const target = targetFlag >= 0 ? process.argv[targetFlag + 1] : process.env.MAESTRAL_TARGET_TRIPLE;
+const args = process.argv.slice(2);
+const targetFlags = [args.indexOf("--target"), args.indexOf("-t")].filter(
+  (index) => index >= 0,
+);
+const inlineTargetArguments = args.filter(
+  (argument) => argument.startsWith("--target=") || argument.startsWith("-t="),
+);
+if (targetFlags.length + inlineTargetArguments.length > 1) {
+  throw new Error("Release build cannot start. Set the target only once.");
+}
+const targetFlag = targetFlags[0] ?? -1;
+if (targetFlag >= 0 && (!args[targetFlag + 1] || args[targetFlag + 1].startsWith("-"))) {
+  throw new Error("Release build cannot start. --target needs a target triple.");
+}
+const inlineTargetArgument = inlineTargetArguments[0];
+const inlineTarget = inlineTargetArgument?.slice(inlineTargetArgument.indexOf("=") + 1);
+if (inlineTargetArgument && !inlineTarget) {
+  throw new Error("Release build cannot start. --target needs a target triple.");
+}
+const argumentTarget = targetFlag >= 0 ? args[targetFlag + 1] : inlineTarget;
+const target = argumentTarget ?? process.env.MAESTRAL_TARGET_TRIPLE?.trim();
+const targetsMacos = target ? target.endsWith("-apple-darwin") : process.platform === "darwin";
+
+if (!["darwin", "linux", "win32"].includes(process.platform)) {
+  throw new Error("Release sidecar builds support macOS, Linux, and Windows hosts");
+}
+if (targetsMacos && process.platform !== "darwin") {
+  throw new Error("A macOS release must run on macOS.");
+}
+
 const required = ["MAESTRAL_UPDATER_PUBLIC_KEY", "TAURI_SIGNING_PRIVATE_KEY"];
 const missing = required.filter((name) => !process.env[name]?.trim());
 if (missing.length > 0) {
   throw new Error(`Release build cannot start. Set: ${missing.join(", ")}`);
 }
 
-if (process.platform === "darwin") {
+let macosAppGroup = null;
+let macosTeamId = null;
+if (targetsMacos) {
   if (!process.env.APPLE_SIGNING_IDENTITY?.trim()) {
     throw new Error("Release build cannot start. Set APPLE_SIGNING_IDENTITY.");
   }
+  macosTeamId = process.env.APPLE_TEAM_ID?.trim();
+  if (!macosTeamId) {
+    throw new Error("Release build cannot start. Set APPLE_TEAM_ID.");
+  }
+  if (!/^[A-Z0-9]{10}$/.test(macosTeamId)) {
+    throw new Error(
+      "Release build cannot start. APPLE_TEAM_ID must contain 10 capital letters or digits.",
+    );
+  }
+
   const apiCredentials = ["APPLE_API_ISSUER", "APPLE_API_KEY", "APPLE_API_KEY_PATH"];
-  const idCredentials = ["APPLE_ID", "APPLE_PASSWORD", "APPLE_TEAM_ID"];
+  const idCredentials = ["APPLE_ID", "APPLE_PASSWORD"];
   const hasApiCredentials = apiCredentials.every((name) => process.env[name]?.trim());
   const hasIdCredentials = idCredentials.every((name) => process.env[name]?.trim());
   if (!hasApiCredentials && !hasIdCredentials) {
@@ -23,18 +66,110 @@ if (process.platform === "darwin") {
       `Release build cannot start. Set either ${apiCredentials.join(", ")} or ${idCredentials.join(", ")} for notarisation.`,
     );
   }
-}
-
-if (!["darwin", "linux", "win32"].includes(process.platform)) {
-  throw new Error("Release sidecar builds support macOS, Linux, and Windows hosts");
+  macosAppGroup = `${macosTeamId}.org.getmaestral.maestral`;
 }
 
 const sidecar = buildSidecar({ target });
 await stageSidecar(sidecar.executable, sidecar.target);
+
 const pnpm = process.platform === "win32" ? "pnpm.cmd" : "pnpm";
-const result = spawnSync(pnpm, ["tauri", "build", ...process.argv.slice(2)], {
-  env: process.env,
-  stdio: "inherit",
-});
-if (result.error) throw result.error;
-process.exitCode = result.status ?? 1;
+const releaseArgs = [...args];
+if (!argumentTarget && target) releaseArgs.push("--target", target);
+const buildEnvironment = { ...process.env };
+let temporaryDirectory = null;
+
+try {
+  if (targetsMacos) {
+    temporaryDirectory = mkdtempSync(join(tmpdir(), "maestral-release-"));
+    const entitlementsPath = join(temporaryDirectory, "Entitlements.plist");
+    writeFileSync(entitlementsPath, macosEntitlements(macosAppGroup), { mode: 0o600 });
+    buildEnvironment.MAESTRAL_MACOS_APP_GROUP_ID = macosAppGroup;
+    releaseArgs.push(
+      "--features",
+      "macos-app-group",
+      "--config",
+      JSON.stringify({ bundle: { macOS: { entitlements: entitlementsPath } } }),
+    );
+  }
+
+  const result = spawnSync(pnpm, ["tauri", "build", ...releaseArgs], {
+    env: buildEnvironment,
+    stdio: "inherit",
+  });
+  if (result.error) throw result.error;
+  if (result.status !== 0) {
+    throw new Error(`The release build failed with status ${result.status}`);
+  }
+
+  if (targetsMacos) {
+    verifyMacosBundle(macosBundlePath(target), macosAppGroup, macosTeamId);
+  }
+} finally {
+  if (temporaryDirectory) rmSync(temporaryDirectory, { force: true, recursive: true });
+}
+
+function macosEntitlements(groupId) {
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>com.apple.security.application-groups</key>
+  <array>
+    <string>${groupId}</string>
+  </array>
+</dict>
+</plist>
+`;
+}
+
+function macosBundlePath(selectedTarget) {
+  const configuredTargetDirectory = process.env.CARGO_TARGET_DIR?.trim();
+  const targetDirectory = configuredTargetDirectory
+    ? isAbsolute(configuredTargetDirectory)
+      ? configuredTargetDirectory
+      : resolve("src-tauri", configuredTargetDirectory)
+    : resolve("src-tauri", "target");
+  const buildDirectory = selectedTarget ? join(targetDirectory, selectedTarget) : targetDirectory;
+  return join(buildDirectory, "release", "bundle", "macos", "Maestral.app");
+}
+
+function verifyMacosBundle(appPath, groupId, teamId) {
+  if (!existsSync(appPath)) {
+    throw new Error(`The signed macOS app is missing: ${appPath}`);
+  }
+  if (existsSync(join(appPath, "Contents", "embedded.provisionprofile"))) {
+    throw new Error("The Team-ID App Group release must not contain a provisioning profile.");
+  }
+
+  runChecked("codesign", ["--verify", "--deep", "--strict", "--verbose=2", appPath]);
+  for (const executable of ["maestral", "maestral-ng"]) {
+    const path = join(appPath, "Contents", "MacOS", executable);
+    const signature = runChecked("codesign", ["--display", "--verbose=4", path]);
+    if (!signature.includes(`TeamIdentifier=${teamId}`)) {
+      throw new Error(`${executable} is not signed by Apple team ${teamId}.`);
+    }
+    if (!signature.includes("Authority=Developer ID Application:")) {
+      throw new Error(`${executable} does not have a Developer ID Application signature.`);
+    }
+
+    const entitlements = runChecked("codesign", [
+      "--display",
+      "--entitlements",
+      "-",
+      "--xml",
+      path,
+    ]);
+    if (!entitlements.includes(`<string>${groupId}</string>`)) {
+      throw new Error(`${executable} does not claim the ${groupId} App Group.`);
+    }
+  }
+}
+
+function runChecked(command, commandArgs) {
+  const result = spawnSync(command, commandArgs, { encoding: "utf8" });
+  if (result.error) throw result.error;
+  if (result.status !== 0) {
+    throw new Error(result.stderr.trim() || `${command} failed with status ${result.status}`);
+  }
+  return `${result.stdout}\n${result.stderr}`;
+}
