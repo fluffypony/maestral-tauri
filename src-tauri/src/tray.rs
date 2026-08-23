@@ -80,11 +80,8 @@ pub fn setup(app: &mut App) -> tauri::Result<()> {
         .on_menu_event(handle_menu_event);
 
     if let Some(icon) = icon {
-        tray = tray.icon(icon);
-        #[cfg(target_os = "macos")]
-        {
-            tray = tray.icon_as_template(true);
-        }
+        let (icon, template) = themed_tray_icon(&icon, TrayIconTheme::System);
+        tray = tray.icon(icon).icon_as_template(template);
     }
 
     tray.build(app)?;
@@ -244,13 +241,20 @@ pub fn set_tray_icon_theme(app: AppHandle, theme: TrayIconTheme) -> Result<(), S
     let source = app
         .default_window_icon()
         .ok_or_else(|| "The Maestral tray icon image is not available".to_owned())?;
-    let (icon, template) = match theme {
-        TrayIconTheme::System => (source.clone().to_owned(), true),
-        TrayIconTheme::Light => (monochrome_icon(source, 255), false),
-        TrayIconTheme::Dark => (monochrome_icon(source, 0), false),
-    };
+    let (icon, template) = themed_tray_icon(source, theme);
     tray.set_icon_with_as_template(Some(icon), template)
         .map_err(to_string)
+}
+
+fn themed_tray_icon(source: &Image<'_>, theme: TrayIconTheme) -> (Image<'static>, bool) {
+    match theme {
+        #[cfg(target_os = "macos")]
+        TrayIconTheme::System => (monochrome_icon(source, 255), true),
+        #[cfg(not(target_os = "macos"))]
+        TrayIconTheme::System => (source.clone().to_owned(), false),
+        TrayIconTheme::Light => (monochrome_icon(source, 255), false),
+        TrayIconTheme::Dark => (monochrome_icon(source, 0), false),
+    }
 }
 
 fn monochrome_icon(source: &Image<'_>, shade: u8) -> Image<'static> {
@@ -292,10 +296,29 @@ mod tests {
     fn creates_light_and_dark_tray_marks_from_the_logo() {
         let source = Image::new(&[255, 255, 255, 255, 48, 140, 240, 255], 2, 1);
 
-        let light = monochrome_icon(&source, 255);
+        let (light, light_template) = themed_tray_icon(&source, TrayIconTheme::Light);
         assert_eq!(light.rgba(), &[255, 255, 255, 255, 255, 255, 255, 0]);
+        assert!(!light_template);
 
-        let dark = monochrome_icon(&source, 0);
+        let (dark, dark_template) = themed_tray_icon(&source, TrayIconTheme::Dark);
         assert_eq!(dark.rgba(), &[0, 0, 0, 255, 0, 0, 0, 0]);
+        assert!(!dark_template);
+    }
+
+    #[test]
+    fn uses_the_logo_mark_for_the_system_tray_theme() {
+        let source = Image::new(&[255, 255, 255, 255, 48, 140, 240, 255], 2, 1);
+        let (system, template) = themed_tray_icon(&source, TrayIconTheme::System);
+
+        #[cfg(target_os = "macos")]
+        {
+            assert_eq!(system.rgba(), &[255, 255, 255, 255, 255, 255, 255, 0]);
+            assert!(template);
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            assert_eq!(system.rgba(), source.rgba());
+            assert!(!template);
+        }
     }
 }
