@@ -11,7 +11,7 @@ use tokio::sync::mpsc::{self, error::TrySendError};
 use unicode_normalization::UnicodeNormalization;
 use uuid::Uuid;
 
-const PROTOCOL_VERSION: u8 = 1;
+const PROTOCOL_VERSION: u8 = 2;
 const ACTIVATION_ARGUMENT: &str = "--maestral-file-action";
 const REQUEST_SUFFIX: &str = ".json";
 const MAX_REQUEST_BYTES: u64 = 64 * 1024;
@@ -35,13 +35,14 @@ const FILE_ACTION_ROOT_REGISTRATION_ENABLED: bool = true;
 pub enum FileAction {
     Share,
     CopyLink,
+    ViewOnDropbox,
     StopSyncing,
     ChooseFolders,
 }
 
 impl FileAction {
     fn needs_window(self) -> bool {
-        !matches!(self, Self::CopyLink)
+        !matches!(self, Self::CopyLink | Self::ViewOnDropbox)
     }
 }
 
@@ -79,6 +80,7 @@ struct RegisteredRoot {
 pub struct FileActionItem {
     local_path: String,
     provider_path: String,
+    is_directory: bool,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -103,7 +105,7 @@ struct RootManifest<'a> {
     expires_at_ms: u64,
     request_directory: String,
     activation_argument: &'static str,
-    actions: [FileAction; 4],
+    actions: [FileAction; 5],
     roots: Vec<&'a RootRegistration>,
 }
 
@@ -1079,6 +1081,13 @@ fn resolve_request(
     request: &FileActionRequest,
     root: &RegisteredRoot,
 ) -> io::Result<ReadyFileAction> {
+    if request.action == FileAction::ViewOnDropbox
+        && (root.public.provider != "dropbox" || request.paths.len() != 1)
+    {
+        return Err(invalid_data(
+            "View on Dropbox requires one path from a Dropbox root",
+        ));
+    }
     let mut items = Vec::with_capacity(request.paths.len());
     let mut selected = HashSet::with_capacity(request.paths.len());
     for raw_path in &request.paths {
@@ -1086,7 +1095,7 @@ fn resolve_request(
             return Err(invalid_data("A selected path is not valid"));
         }
         let path = PathBuf::from(raw_path);
-        let relative = secure_relative_path(root, &path)?;
+        let (relative, metadata) = secure_relative_path(root, &path)?;
         let provider_path = provider_path(&relative)?;
         if request.action == FileAction::StopSyncing && provider_path == "/" {
             return Err(invalid_data("The provider root cannot stop syncing"));
@@ -1098,6 +1107,7 @@ fn resolve_request(
         items.push(FileActionItem {
             local_path,
             provider_path,
+            is_directory: metadata.is_dir(),
         });
     }
 
@@ -1113,7 +1123,10 @@ fn resolve_request(
     })
 }
 
-fn secure_relative_path(root: &RegisteredRoot, selected: &Path) -> io::Result<PathBuf> {
+fn secure_relative_path(
+    root: &RegisteredRoot,
+    selected: &Path,
+) -> io::Result<(PathBuf, fs::Metadata)> {
     if !selected.is_absolute() {
         return Err(invalid_data("A selected path is not absolute"));
     }
@@ -1121,12 +1134,16 @@ fn secure_relative_path(root: &RegisteredRoot, selected: &Path) -> io::Result<Pa
         .ok_or_else(|| invalid_data("A selected path is outside the registered root"))?;
 
     let mut current = root.path.clone();
+    let mut metadata = fs::symlink_metadata(&current)?;
+    if is_link_like(&metadata) || !metadata.is_dir() {
+        return Err(invalid_data("The registered root is no longer safe"));
+    }
     for component in relative.components() {
         let Component::Normal(name) = component else {
             return Err(invalid_data("A selected path has an unsafe component"));
         };
         current.push(name);
-        let metadata = fs::symlink_metadata(&current)?;
+        metadata = fs::symlink_metadata(&current)?;
         if is_link_like(&metadata) {
             return Err(invalid_data("A selected path contains a symbolic link"));
         }
@@ -1136,7 +1153,7 @@ fn secure_relative_path(root: &RegisteredRoot, selected: &Path) -> io::Result<Pa
     if relative_to_root(&root.canonical_path, &canonical).is_none() {
         return Err(invalid_data("A selected path escapes the registered root"));
     }
-    Ok(relative)
+    Ok((relative, metadata))
 }
 
 fn relative_to_root(root: &Path, selected: &Path) -> Option<PathBuf> {
@@ -1216,6 +1233,7 @@ fn write_manifest(
         actions: [
             FileAction::Share,
             FileAction::CopyLink,
+            FileAction::ViewOnDropbox,
             FileAction::StopSyncing,
             FileAction::ChooseFolders,
         ],
@@ -1362,7 +1380,7 @@ mod tests {
                 &self.mailbox,
                 token,
                 json!({
-                    "version": 1,
+                    "version": 2,
                     "id": token,
                     "rootId": "root-a",
                     "action": action,
@@ -1427,10 +1445,79 @@ mod tests {
         assert_eq!(actions[0].provider, "dropbox");
         assert_eq!(actions[0].config_name, "work");
         assert_eq!(actions[0].items[0].provider_path, "/Projects/notes.txt");
+        assert!(!actions[0].items[0].is_directory);
         let payload = serde_json::to_value(&actions[0]).unwrap();
         assert_eq!(payload.as_object().unwrap().len(), 6);
+        assert_eq!(payload["items"][0].as_object().unwrap().len(), 3);
+        assert_eq!(payload["items"][0]["isDirectory"], false);
         assert!(payload.get("rootId").is_none());
         assert_eq!(payload["action"], "share");
+    }
+
+    #[test]
+    fn resolves_one_dropbox_view_action_without_showing_the_window() {
+        let fixture = Fixture::new();
+        let token = Uuid::new_v4();
+        fixture.request(
+            token,
+            FileAction::ViewOnDropbox,
+            vec![fixture.root.join("Projects").to_str().unwrap().to_owned()],
+        );
+
+        assert_eq!(
+            fixture.broker.ingest(&fixture.mailbox, token, NOW),
+            Ok(FileAction::ViewOnDropbox)
+        );
+        let actions = fixture.broker.take().unwrap();
+        assert_eq!(actions.len(), 1);
+        assert_eq!(actions[0].action, FileAction::ViewOnDropbox);
+        assert_eq!(actions[0].items[0].provider_path, "/Projects");
+        assert!(actions[0].items[0].is_directory);
+        assert!(!FileAction::ViewOnDropbox.needs_window());
+    }
+
+    #[test]
+    fn rejects_dropbox_view_actions_for_multiple_items_or_another_provider() {
+        let fixture = Fixture::new();
+        let multiple = Uuid::new_v4();
+        fixture.request(
+            multiple,
+            FileAction::ViewOnDropbox,
+            vec![
+                fixture.root.join("Projects").to_str().unwrap().to_owned(),
+                fixture
+                    .root
+                    .join("Projects/notes.txt")
+                    .to_str()
+                    .unwrap()
+                    .to_owned(),
+            ],
+        );
+        assert!(
+            fixture
+                .broker
+                .ingest(&fixture.mailbox, multiple, NOW)
+                .is_err()
+        );
+
+        let mut other_provider = registration("root-a", &fixture.root);
+        other_provider.provider = "google_drive".to_owned();
+        fixture
+            .broker
+            .register_root(other_provider, NOW + 1, || Ok(fixture.mailbox.clone()))
+            .unwrap();
+        let wrong_provider = Uuid::new_v4();
+        fixture.request(
+            wrong_provider,
+            FileAction::ViewOnDropbox,
+            vec![fixture.root.join("Projects").to_str().unwrap().to_owned()],
+        );
+        assert!(
+            fixture
+                .broker
+                .ingest(&fixture.mailbox, wrong_provider, NOW + 1)
+                .is_err()
+        );
     }
 
     #[test]
@@ -1497,7 +1584,7 @@ mod tests {
             &mailbox,
             token,
             json!({
-                "version": 1,
+                "version": 2,
                 "id": token,
                 "rootId": "root-a",
                 "action": "copy_link",
@@ -1541,7 +1628,7 @@ mod tests {
             &mailbox,
             token,
             json!({
-                "version": 1,
+                "version": 2,
                 "id": token,
                 "rootId": "root-a",
                 "action": "copy_link",
@@ -1575,7 +1662,7 @@ mod tests {
                 &fixture.mailbox,
                 token,
                 json!({
-                    "version": 1,
+                    "version": 2,
                     "id": token,
                     "rootId": "root-a",
                     "action": "share",
@@ -1783,7 +1870,7 @@ mod tests {
             &fixture.mailbox,
             unknown,
             json!({
-                "version": 1,
+                "version": 2,
                 "id": unknown,
                 "rootId": "root-a",
                 "action": "share",
@@ -1797,6 +1884,27 @@ mod tests {
             fixture
                 .broker
                 .ingest(&fixture.mailbox, unknown, NOW)
+                .is_err()
+        );
+
+        let old_version = Uuid::new_v4();
+        write_request(
+            &fixture.mailbox,
+            old_version,
+            json!({
+                "version": 1,
+                "id": old_version,
+                "rootId": "root-a",
+                "action": "share",
+                "paths": [fixture.root],
+                "createdAtMs": NOW,
+                "expiresAtMs": NOW + 1_000,
+            }),
+        );
+        assert!(
+            fixture
+                .broker
+                .ingest(&fixture.mailbox, old_version, NOW)
                 .is_err()
         );
     }
@@ -1937,11 +2045,13 @@ mod tests {
         let manifest_path = fixture.mailbox.join("roots.json");
         let manifest: serde_json::Value =
             serde_json::from_slice(&fs::read(&manifest_path).unwrap()).unwrap();
-        assert_eq!(manifest["version"], 1);
+        assert_eq!(manifest["version"], 2);
         assert_eq!(manifest["activationArgument"], ACTIVATION_ARGUMENT);
         assert_eq!(manifest["expiresAtMs"], NOW + MANIFEST_LIFETIME_MS);
         assert_eq!(manifest["roots"][0]["rootId"], "root-a");
+        assert_eq!(manifest["actions"].as_array().unwrap().len(), 5);
         assert_eq!(manifest["actions"][1], "copy_link");
+        assert_eq!(manifest["actions"][2], "view_on_dropbox");
         assert_eq!(
             fs::read_dir(&fixture.mailbox)
                 .unwrap()

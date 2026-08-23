@@ -9,16 +9,18 @@ import {
   setPathSync,
 } from "./selective-sync";
 
-export const FILE_ACTION_PROTOCOL_VERSION = 1 as const;
+export const FILE_ACTION_PROTOCOL_VERSION = 2 as const;
 export type FileActionName =
   | "share"
   | "copy_link"
+  | "view_on_dropbox"
   | "stop_syncing"
   | "choose_folders";
 
 export interface FileActionItem {
   localPath: string;
   providerPath: string;
+  isDirectory: boolean;
 }
 
 export interface FileActionRequest {
@@ -86,6 +88,7 @@ const UUID_PATTERN =
 const ACTIONS = new Set<FileActionName>([
   "share",
   "copy_link",
+  "view_on_dropbox",
   "stop_syncing",
   "choose_folders",
 ]);
@@ -124,9 +127,12 @@ export function parseFileActionRequest(value: unknown): FileActionRequest {
   const seen = new Set<string>();
   const items = raw.items.map((value, index) => {
     const item = record(value, `File-action item ${index + 1}`);
-    requireExactKeys(item, ["localPath", "providerPath"]);
+    requireExactKeys(item, ["localPath", "providerPath", "isDirectory"]);
     const localPath = requiredString(item.localPath, "local path", 32_768);
     const providerPath = requiredString(item.providerPath, "provider path");
+    if (typeof item.isDirectory !== "boolean") {
+      throw new TypeError("A file-action item type is not valid");
+    }
     if (!isAbsoluteLocalPath(localPath) || hasControlCharacter(localPath)) {
       throw new TypeError("A file-action local path is not valid");
     }
@@ -136,8 +142,12 @@ export function parseFileActionRequest(value: unknown): FileActionRequest {
     const identity = providerPath.toLocaleLowerCase("en-US");
     if (seen.has(identity)) throw new TypeError("A file action contains duplicate items");
     seen.add(identity);
-    return { localPath, providerPath };
+    return { localPath, providerPath, isDirectory: item.isDirectory };
   });
+
+  if (action === "view_on_dropbox" && (provider !== "dropbox" || items.length !== 1)) {
+    throw new TypeError("View on Dropbox requires one Dropbox item");
+  }
 
   return {
     version: FILE_ACTION_PROTOCOL_VERSION,
@@ -172,6 +182,17 @@ export function linkText(links: readonly SharedLink[]): string {
 export function actionItemName(item: FileActionItem): string {
   const parts = item.localPath.split(/[\\/]/).filter(Boolean);
   return parts.at(-1) || item.providerPath;
+}
+
+export function dropboxViewUrl(providerPath: string, isDirectory: boolean): string {
+  if (providerPath === "/") return "https://www.dropbox.com/home";
+  const location = isDirectory ? "home" : "preview";
+  const encodedPath = providerPath
+    .slice(1)
+    .split("/")
+    .map(encodePathComponent)
+    .join("/");
+  return `https://www.dropbox.com/${location}/${encodedPath}`;
 }
 
 export function stopSyncPlan(
@@ -237,6 +258,12 @@ function isAbsoluteLocalPath(path: string): boolean {
 
 function hasControlCharacter(value: string): boolean {
   return [...value].some((character) => character < " " || character === "\u007f");
+}
+
+function encodePathComponent(component: string): string {
+  return encodeURIComponent(component).replace(/[!'()*]/g, (character) =>
+    `%${character.charCodeAt(0).toString(16).toUpperCase()}`,
+  );
 }
 
 function validProviderPath(path: string): boolean {

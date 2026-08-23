@@ -29,6 +29,7 @@ import { EventCursorTracker } from "./features/daemon-session";
 import { canRetryConfiguredRoot, retryConfiguredRoot } from "./features/recovery";
 import {
   actionItemName,
+  dropboxViewUrl,
   FileActionRootCoordinator,
   linkText,
   stopSyncPlan,
@@ -2246,7 +2247,7 @@ export class MaestralApp {
     ) return;
     if (this.seenFileActionIds.has(request.requestId)) return;
     if (this.fileActionQueue.length >= 128) {
-      void showMainWindow();
+      if (request.action !== "view_on_dropbox") void showMainWindow();
       this.showToast("Too many file-manager actions are waiting", "error");
       return;
     }
@@ -2256,7 +2257,9 @@ export class MaestralApp {
       if (typeof oldest === "string") this.seenFileActionIds.delete(oldest);
     }
     this.fileActionQueue.push(request);
-    if (this.connection === "disconnected") void showMainWindow();
+    if (this.connection === "disconnected" && request.action !== "view_on_dropbox") {
+      void showMainWindow();
+    }
     void this.drainFileActions();
   }
 
@@ -2274,11 +2277,13 @@ export class MaestralApp {
     this.processingFileAction = true;
     try {
       if (this.snapshot.setup_phase !== "complete") {
-        await showMainWindow();
-        this.showToast(
-          `Finish ${providerLabel(this.snapshot.provider)} setup before you use file-manager actions`,
-          "error",
-        );
+        if (request.action !== "view_on_dropbox") {
+          await showMainWindow();
+          this.showToast(
+            `Finish ${providerLabel(this.snapshot.provider)} setup before you use file-manager actions`,
+            "error",
+          );
+        }
         return;
       }
       if (request.provider !== this.snapshot.provider) {
@@ -2291,6 +2296,11 @@ export class MaestralApp {
         case "copy_link":
           await this.prepareLinkAction(request, "copy");
           break;
+        case "view_on_dropbox": {
+          const item = request.items[0]!;
+          await openExternalUrl(dropboxViewUrl(item.providerPath, item.isDirectory));
+          break;
+        }
         case "stop_syncing":
           await showMainWindow();
           this.dialogMode = null;

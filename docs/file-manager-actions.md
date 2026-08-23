@@ -24,11 +24,11 @@ The manifest expires after two minutes. Hide the Maestral menu when it is missin
 
 ```json
 {
-  "version": 1,
+  "version": 2,
   "expiresAtMs": 1800000120000,
   "requestDirectory": "/private/path/to/requests",
   "activationArgument": "--maestral-file-action",
-  "actions": ["share", "copy_link", "stop_syncing", "choose_folders"],
+  "actions": ["share", "copy_link", "view_on_dropbox", "stop_syncing", "choose_folders"],
   "roots": [
     {
       "rootId": "dropbox:maestral",
@@ -47,6 +47,7 @@ Map the actions to these labels for a Dropbox root:
 
 - `share`: Share
 - `copy_link`: Copy Dropbox link
+- `view_on_dropbox`: View on Dropbox.com
 - `stop_syncing`: Stop syncing
 - `choose_folders`: Choose folders
 
@@ -58,7 +59,7 @@ Create a lowercase canonical UUID v4. Write this JSON to an owner-only temporary
 
 ```json
 {
-  "version": 1,
+  "version": 2,
   "id": "d9428888-122b-4f94-8f4f-4b80f0b98811",
   "rootId": "dropbox:maestral",
   "action": "share",
@@ -80,11 +81,13 @@ Activate the app with only these two arguments:
 --maestral-file-action d9428888-122b-4f94-8f4f-4b80f0b98811
 ```
 
-Maestral claims and deletes the request before it acts. It rejects reused IDs, unknown fields, stale timestamps, unsafe ownership, loose permissions, malformed paths, and oversized input. Copy link can run while the main window stays hidden. The other actions show the window.
+Maestral claims and deletes the request before it acts. It rejects reused IDs, unknown fields, stale timestamps, unsafe ownership, loose permissions, malformed paths, and oversized input. Copy link and View on Dropbox can run while the main window stays hidden. The other actions show the window.
 
 ## Product rules
 
 The broker maps each local path to one exact provider path. The Dropbox client calls `list_shared_links` with `direct_only: true`, so a parent folder link never counts as an item link.
+
+View on Dropbox accepts one item from a Dropbox root. It opens the encoded provider path on `dropbox.com`, without a dialog or shared-link request.
 
 Copy link never creates a link. If an item has no direct link, Maestral says so and offers no creation control.
 

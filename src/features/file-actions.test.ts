@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { SharedLink } from "../api/contracts";
 import {
   actionItemName,
+  dropboxViewUrl,
   FileActionRootCoordinator,
   linkText,
   parseFileActionRequest,
@@ -93,20 +94,20 @@ describe("file action root coordination", () => {
 });
 
 const requestId = "d9428888-122b-4f94-8f4f-4b80f0b98811";
+const defaultItem = {
+  localPath: "/Users/avery/Dropbox (Maestral)/Résumé.txt",
+  providerPath: "/Résumé.txt",
+  isDirectory: false,
+};
 
 function request(overrides: Record<string, unknown> = {}): Record<string, unknown> {
   return {
-    version: 1,
+    version: 2,
     requestId,
     action: "copy_link",
     provider: "dropbox",
     configName: "maestral",
-    items: [
-      {
-        localPath: "/Users/avery/Dropbox (Maestral)/Résumé.txt",
-        providerPath: "/Résumé.txt",
-      },
-    ],
+    items: [defaultItem],
     ...overrides,
   };
 }
@@ -128,7 +129,13 @@ describe("file-action contract", () => {
     expect(
       parseFileActionRequest(
         request({
-          items: [{ localPath: "C:\\Dropbox\\Résumé.txt", providerPath: "/Résumé.txt" }],
+          items: [
+            {
+              localPath: "C:\\Dropbox\\Résumé.txt",
+              providerPath: "/Résumé.txt",
+              isDirectory: false,
+            },
+          ],
         }),
       ).items[0]?.localPath,
     ).toBe("C:\\Dropbox\\Résumé.txt");
@@ -139,6 +146,7 @@ describe("file-action contract", () => {
             {
               localPath: "\\\\server\\share\\Dropbox\\Résumé.txt",
               providerPath: "/Résumé.txt",
+              isDirectory: false,
             },
           ],
         }),
@@ -147,11 +155,23 @@ describe("file-action contract", () => {
   });
 
   it.each([
+    request({ version: 1 }),
     request({ requestId: "not-a-uuid" }),
     request({ action: "delete" }),
     request({ items: [] }),
-    request({ items: [{ localPath: "relative/file", providerPath: "/file" }] }),
-    request({ items: [{ localPath: "/safe/file", providerPath: "/safe/../file" }] }),
+    request({
+      items: [{ localPath: "relative/file", providerPath: "/file", isDirectory: false }],
+    }),
+    request({
+      items: [
+        { localPath: "/safe/file", providerPath: "/safe/../file", isDirectory: false },
+      ],
+    }),
+    request({
+      items: [
+        { localPath: "/safe/file", providerPath: "/safe/file", isDirectory: "false" },
+      ],
+    }),
     { ...request(), extra: true },
   ])("rejects malformed or expanded requests", (value) => {
     expect(() => parseFileActionRequest(value)).toThrow();
@@ -162,8 +182,8 @@ describe("file-action contract", () => {
       parseFileActionRequest(
         request({
           items: [
-            { localPath: "/root/Notes.txt", providerPath: "/Notes.txt" },
-            { localPath: "/root/notes.txt", providerPath: "/notes.txt" },
+            { localPath: "/root/Notes.txt", providerPath: "/Notes.txt", isDirectory: false },
+            { localPath: "/root/notes.txt", providerPath: "/notes.txt", isDirectory: false },
           ],
         }),
       ),
@@ -172,8 +192,57 @@ describe("file-action contract", () => {
 
   it("uses a platform-neutral item name", () => {
     expect(
-      actionItemName({ localPath: "C:\\Dropbox\\Notes.txt", providerPath: "/Notes.txt" }),
+      actionItemName({
+        localPath: "C:\\Dropbox\\Notes.txt",
+        providerPath: "/Notes.txt",
+        isDirectory: false,
+      }),
     ).toBe("Notes.txt");
+  });
+
+  it("accepts one Dropbox view request and rejects other roots or selections", () => {
+    expect(parseFileActionRequest(request({ action: "view_on_dropbox" })).action).toBe(
+      "view_on_dropbox",
+    );
+    expect(() =>
+      parseFileActionRequest(
+        request({ action: "view_on_dropbox", provider: "google_drive" }),
+      ),
+    ).toThrow(/one Dropbox item/);
+    expect(() =>
+      parseFileActionRequest(
+        request({
+          action: "view_on_dropbox",
+          items: [
+            defaultItem,
+            {
+              localPath: "/Users/avery/Dropbox (Maestral)/Other.txt",
+              providerPath: "/Other.txt",
+              isDirectory: false,
+            },
+          ],
+        }),
+      ),
+    ).toThrow(/one Dropbox item/);
+  });
+});
+
+describe("Dropbox view URLs", () => {
+  it("opens the Dropbox home for the provider root", () => {
+    expect(dropboxViewUrl("/", true)).toBe("https://www.dropbox.com/home");
+    expect(dropboxViewUrl("/", false)).toBe("https://www.dropbox.com/home");
+  });
+
+  it("encodes each directory path component", () => {
+    expect(dropboxViewUrl("/Projects/Q1 plans", true)).toBe(
+      "https://www.dropbox.com/home/Projects/Q1%20plans",
+    );
+  });
+
+  it("opens and fully encodes a file preview path", () => {
+    expect(dropboxViewUrl("/Résumés/50% #1's.txt", false)).toBe(
+      "https://www.dropbox.com/preview/R%C3%A9sum%C3%A9s/50%25%20%231%27s.txt",
+    );
   });
 });
 
